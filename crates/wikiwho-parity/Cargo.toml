@@ -5,19 +5,12 @@ rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Compare wikiwho-attribute output to captured production fixtures. Reports passing-token and passing-revision counts; this is the ratchet the algorithm port climbs."
-
-[[bin]]
-name = "parity-check"
-path = "src/main.rs"
-
-[[bin]]
-name = "whocolor-parity"
-path = "src/bin/whocolor_parity.rs"
+description = "Checks that wikiwho-attribute gives the same result as the Python reference, on real and on random page histories."
 
 [dependencies]
-wikiwho-attribute = { path = "../wikiwho-attribute" }
-wikiwho-server = { path = "../wikiwho-server" }
 anyhow = { workspace = true }
-serde = { workspace = true }
+md-5 = { workspace = true }
 serde_json = { workspace = true }
+wikiwho-attribute = { path = "../wikiwho-attribute" }
+wikiwho-storage = { path = "../wikiwho-storage" }
+zstd = "0.13"
