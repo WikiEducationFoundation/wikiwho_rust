@@ -121,18 +121,26 @@ fn split_title(path: &str) -> (String, Option<u64>) {
 }
 
 /// The beginning of a day like `2026-08-20`, or a time on it like
-/// `2026-08-20T09:30:00Z` or `2026-08-20T09:30:00.000Z`.
+/// `2026-08-20T09:30:00Z`, `2026-08-20T09:30:00.000Z` or `2026-08-20T11:30:00+02:00`.
 fn moment(text: &str) -> Option<i64> {
-    let time = match text.split_once('.') {
-        None if text.len() == 10 => format!("{text}T00:00:00Z"),
-        None => text.to_owned(),
-        Some((time, rest)) => {
-            let digits = rest.strip_suffix('Z')?;
-            digits.bytes().all(|b| b.is_ascii_digit()).then(|| format!("{time}Z"))?
-        }
-    };
     // There is no 30 February.
-    time::parse(&time).filter(|&seconds| time::format(seconds) == time)
+    let exact = |time: String| time::parse(&time).filter(|&s| time::format(s) == time);
+    if text.len() == 10 {
+        return exact(format!("{text}T00:00:00Z"));
+    }
+    let (time, rest) = text.split_at_checked(19)?;
+    let zone = match rest.strip_prefix('.') {
+        Some(fraction) => fraction.trim_start_matches(|c: char| c.is_ascii_digit()),
+        None => rest,
+    };
+    let ahead = match zone.strip_prefix(['+', '-']) {
+        // How long after midnight it is when a clock shows this.
+        Some(offset) => exact(format!("1970-01-01T{offset}:00Z"))?,
+        None if zone == "Z" => 0,
+        None => return None,
+    };
+    let here = exact(format!("{time}Z"))?;
+    Some(if zone.starts_with('-') { here + ahead } else { here - ahead })
 }
 
 /// Resolve percent encoding.
@@ -223,6 +231,9 @@ mod tests {
             ("since=2026-08-20", since(1_787_184_000)),
             ("since=2026-08-20T09:30:01Z", since(1_787_218_201)),
             ("origin=*&since=2026-08-20T09%3A30%3a01.000Z", since(1_787_218_201)),
+            ("since=2026-08-20T09%3A30%3A01%2B02%3A00", since(1_787_218_201 - 7_200)),
+            ("since=2026-08-20T09:30:01+05:30", since(1_787_218_201 - 19_800)),
+            ("since=2026-08-20T09:30:01.25-03:30", since(1_787_218_201 + 12_600)),
             ("since=1969-12-31", since(-86_400)),
             ("", Some(None)),
             ("since=", None),
@@ -232,7 +243,13 @@ mod tests {
             ("since=2026-08-20T09:30:01", None),
             ("since=2026-08-20T09:30:01.5", None),
             ("since=2026-08-20T09:30:01.x5Z", None),
-            ("since=2026-08-20T09:30:01%2B02:00", None),
+            ("since=2026-08-20T09:30:01Zulu", None),
+            ("since=2026-08-20T09:30:01 02:00", None),
+            ("since=2026-08-20T09:30:01+0200", None),
+            ("since=2026-08-20T09:30:01+02:60", None),
+            ("since=2026-08-20T09:30:01+", None),
+            ("since=2026-08-20T09:30:01%C3%A9", None),
+            ("since=2026-08-20T09:30:0%C3%A9Z", None),
             ("since=20260820", None),
             ("since=2026-08-2%E5", None),
             ("since=2026-08-20&window=100", None),

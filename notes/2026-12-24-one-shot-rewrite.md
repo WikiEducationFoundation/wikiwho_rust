@@ -139,8 +139,14 @@ The server's clone of this repository has only `main`, so `--ref` with a branch 
   the Looking-Glass 0.26 s instead of 1.35 s (120 days, 22 and 13 revisions). An artificial article
   with 27,400 revisions of 14 KB: 0.9 s and 11 MB of memory for a course that began two weeks before,
   with 62 revisions, and 83 s if all of them are needed. The imitation of Wikipedia is slow with that.
-- The Dashboard needs the changes in README.md for this. They were tried in its real viewer (`f097cd2`).
+- The Dashboard needs [WikiEduDashboard#7410](https://github.com/WikiEducationFoundation/WikiEduDashboard/pull/7410)
+  for this, which is open as a draft. It was tried in the real app, with production (0 pixels differ) and
+  with this server: "The Tell-Tale Brain" in a course from December 2011 has 347 highlighted tokens
+  instead of 426, and a long quote from October is not highlighted any more. Wikipedia's answers were
+  stubbed, because it said "too many requests" (429) to this environment.
   If somebody only wrote something before the course, the legend says that no text is attributed to them.
+- `since` takes times with an offset (`2026-08-20T11:30:00+02:00`), too. The Dashboard has the start like
+  that while somebody changes it in the date field, and got a 404 for it.
 - Production ignores the parameter: one article, the same answer with and without it.
 
 **Next session likely starts with:** trying it on Wikimedia Cloud (DEPLOY.md), and comparing a few

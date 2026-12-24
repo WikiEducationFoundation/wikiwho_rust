@@ -56,27 +56,9 @@ does not need to be told about new ones.
 
 **The start of the course** makes a big difference for articles with a long history. If the
 Dashboard sends it, the server only has to look at what was written since then
-([API.md](API.md) §10). The viewer has the course at hand, and just needs to pass it on. In
-`app/assets/javascripts/components/common/ArticleViewer/`:
-
-```diff
- // hooks/useAuthorshipHighlighting.js
--  article, users, assignedUsers, showArticleFinder,
-+  article, course, users, assignedUsers, showArticleFinder,
--    api.fetchWhocolorHtml(revisionId)
-+    api.fetchWhocolorHtml(revisionId, course?.start)
-
- // authorship/AuthorshipAPI.js
--  __wikiwhoColorURLTimedRequestPromise(timeout, lastRevisionId) {
-+  __wikiwhoColorURLTimedRequestPromise(timeout, lastRevisionId, since) {
-+    const sinceParam = since ? `&since=${encodeURIComponent(since)}` : '';
--        fetch(`${url}?origin=*`, { headers })
-+        fetch(`${url}?origin=*${sinceParam}`, { headers })
--  fetchWhocolorHtml(lastRevisionId) {
-+  fetchWhocolorHtml(lastRevisionId, since) {
--      return this.__wikiwhoColorURLTimedRequestPromise(delaySeconds, lastRevisionId)
-+      return this.__wikiwhoColorURLTimedRequestPromise(delaySeconds, lastRevisionId, since)
-```
+([API.md](API.md) §10).
+[WikiEduDashboard#7410](https://github.com/WikiEducationFoundation/WikiEduDashboard/pull/7410)
+does that. It is open as a draft.
 
 Then text that participants wrote before the course is not highlighted any more. The present
 service ignores what it does not know, so this can also be changed before the domain.

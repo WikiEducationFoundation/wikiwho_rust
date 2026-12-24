@@ -395,8 +395,9 @@ So it can add the start of the course to a URL, for articles and all other pages
 
 `GET /en/whocolor/v1.0.0-beta/Climate%20change/0/?origin=*&since=2026-08-20T00:00:00.000Z`
 
-`since` is a time like this one, in UTC, with or without fractions of a second, or just a
-day (`2026-08-20`). The other endpoints have it, too. It cannot be combined with `window`.
+`since` is a time like this one, with or without fractions of a second, or just a day
+(`2026-08-20`), in UTC. A time can also have an offset (`2026-08-20T11:30:00+02:00`, with
+`%2B` for `+`). The other endpoints have `since`, too. It cannot be combined with `window`.
 
 - **Whatever is older belongs to nobody.** It has an empty editor, like text from before a
   window (§9), and so do the older revisions themselves.
