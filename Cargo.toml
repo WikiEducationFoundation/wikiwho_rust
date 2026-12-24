@@ -1,18 +1,26 @@
 [workspace]
 resolver = "2"
-members = ["crates/*"]
+members = ["crates/wikiwho-attribute", "crates/wikiwho-parity", "crates/wikiwho-storage"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 version = "0.0.0"
 license = "MIT"
 publish = false
+
+# Tests replay thousands of revisions; do not make them crawl.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
 
 # Shared deps so crates pin to the same versions. Add here, reference in
 # member Cargo.toml as `dep = { workspace = true }`.
 [workspace.dependencies]
 md-5 = "0.10"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
