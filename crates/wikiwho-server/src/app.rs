@@ -170,14 +170,15 @@ impl App {
         let rev_id = Some(rev_id.load(Relaxed)).filter(|&id| id != 0);
         let info = match result {
             Ok(Ok(Some(body))) => return Ok(self.success(question, body)),
-            Ok(Err(error)) => return Err(error),
             Ok(Ok(None)) => {
                 let rev_id = rev_id.unwrap_or(0);
                 format!("Requested revision ({rev_id}) is detected as vandalism by WikiWho.")
             }
-            Err(_) => "Requested data is not currently available in WikiWho database. \
-                       It will be available soon."
+            // Clients know that they should ask again after this.
+            Err(_) | Ok(Err(Error::Busy)) => "Requested data is not currently available in WikiWho \
+                                              database. It will be available soon."
                 .to_owned(),
+            Ok(Err(error)) => return Err(error),
         };
         let answer = json!({"info": info, "success": false, "rev_id": rev_id, "page_title": title});
         Ok(Reply::new(StatusCode::OK, &answer))
@@ -284,6 +285,9 @@ fn refusal(question: &Question, error: &Error) -> Reply {
                 _ => "HTTP Response error from Wikipedia! Please try again later.".to_owned(),
             };
             (StatusCode::SERVICE_UNAVAILABLE, message)
+        }
+        Error::Busy => {
+            (StatusCode::SERVICE_UNAVAILABLE, "There is too much to do. Please try again later.".to_owned())
         }
         Error::Bug(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.".to_owned()),
     };

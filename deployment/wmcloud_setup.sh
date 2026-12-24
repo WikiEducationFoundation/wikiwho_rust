@@ -2,26 +2,25 @@
 # wmcloud_setup.sh — first-boot setup for a wikiwho-rust VPS on
 # Wikimedia Cloud (Horizon "User Data" / cloud-init runs this once).
 #
-# Goal: produce a fully operational `wikiwho-rs-server` + `wikiwho-rs-ingest`
-# stack with **just** the Horizon web-proxy entry left as a manual step.
+# Goal: produce a fully operational `wikiwho-rs-server` behind nginx, with
+# **just** the Horizon web-proxy entry left as a manual step.
 #
 # What this script does (idempotent — safe to re-run):
 #   1. apt update + install build tooling, nginx, git, ca-certs
 #   2. Create the `wikiwho` user with $HOME at /home/wikiwho
 #   3. Install rustup (stable toolchain) into wikiwho's HOME
 #   4. Clone the repo (or pull) at /home/wikiwho/wikiwho_rust
-#   5. Build the release binaries (server + ingest)
-#   6. Install binaries to /usr/local/bin
+#   5. Build the release binary
+#   6. Install it to /usr/local/bin
 #   7. Create /var/lib/wikiwho-rs/storage owned by wikiwho
-#   8. Install systemd units + nginx site config
-#   9. Enable + start the services
+#   8. Install the systemd unit + nginx site config
+#   9. Enable + start the service
 #  10. Print a summary + the URL to add to Horizon's web proxy
 #
 # Override variables by exporting them before invoking (Horizon's
 # cloud-init lets you prefix env vars in the user-data block):
 #   REPO_URL=https://github.com/WikiEducationFoundation/wikiwho_rust.git
 #   REPO_REF=main
-#   INGEST_LANGS=simple
 #
 # Logs to /var/log/wikiwho-rs-setup.log so cloud-init's transcript
 # stays small.
@@ -32,7 +31,6 @@ set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/WikiEducationFoundation/wikiwho_rust.git}"
 REPO_REF="${REPO_REF:-main}"
-INGEST_LANGS="${INGEST_LANGS:-simple}"
 WIKIWHO_USER="${WIKIWHO_USER:-wikiwho}"
 WIKIWHO_HOME="${WIKIWHO_HOME:-/home/${WIKIWHO_USER}}"
 REPO_DIR="${REPO_DIR:-${WIKIWHO_HOME}/wikiwho_rust}"
@@ -45,7 +43,6 @@ exec > >(tee -a "${LOG_FILE}") 2>&1
 echo "=== wmcloud_setup.sh @ $(date -u +%FT%TZ) ==="
 echo "REPO_URL=${REPO_URL}"
 echo "REPO_REF=${REPO_REF}"
-echo "INGEST_LANGS=${INGEST_LANGS}"
 
 # --- Require root ----------------------------------------------------
 
@@ -97,17 +94,16 @@ fi
 
 # --- 5. build (release) ---------------------------------------------
 
-echo "--- building release binaries (this can take a few minutes on a small VPS) ---"
+echo "--- building the release binary (this can take a few minutes on a small VPS) ---"
 runuser -u "${WIKIWHO_USER}" -- bash -c "
     set -eu
     cd '${REPO_DIR}'
-    '${CARGO}' build --release --bin wikiwho-server --bin ingest
+    '${CARGO}' build --release --bin wikiwho-server
 "
 
-# --- 6. install binaries --------------------------------------------
+# --- 6. install the binary ------------------------------------------
 
 install -m 0755 "${REPO_DIR}/target/release/wikiwho-server" /usr/local/bin/wikiwho-server
-install -m 0755 "${REPO_DIR}/target/release/ingest"        /usr/local/bin/ingest
 
 # Self-updating redeploy helper. Symlinked so the in-repo script is
 # what gets executed — the next `sudo wikiwho-redeploy` picks up
@@ -119,16 +115,9 @@ ln -sf "${REPO_DIR}/deployment/redeploy.sh" /usr/local/bin/wikiwho-redeploy
 install -d -o "${WIKIWHO_USER}" -g "${WIKIWHO_USER}" -m 0750 /var/lib/wikiwho-rs
 install -d -o "${WIKIWHO_USER}" -g "${WIKIWHO_USER}" -m 0750 "${STORAGE_DIR}"
 
-# --- 8. systemd units + nginx site ----------------------------------
+# --- 8. systemd unit + nginx site -----------------------------------
 
 install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-server.service" /etc/systemd/system/wikiwho-rs-server.service
-install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-ingest.service" /etc/systemd/system/wikiwho-rs-ingest.service
-
-# Substitute INGEST_LANGS in the ingest unit if the user overrode it.
-if [[ "${INGEST_LANGS}" != "simple" ]]; then
-    sed -i "s|^Environment=WIKIWHO_INGEST_LANGS=.*|Environment=WIKIWHO_INGEST_LANGS=${INGEST_LANGS}|" \
-        /etc/systemd/system/wikiwho-rs-ingest.service
-fi
 
 install -m 0644 "${REPO_DIR}/deployment/nginx-site.conf" /etc/nginx/sites-available/wikiwho-rs
 ln -sf /etc/nginx/sites-available/wikiwho-rs /etc/nginx/sites-enabled/wikiwho-rs
@@ -139,7 +128,6 @@ rm -f /etc/nginx/sites-enabled/default
 
 systemctl daemon-reload
 systemctl enable --now wikiwho-rs-server.service
-systemctl enable --now wikiwho-rs-ingest.service
 
 nginx -t
 systemctl reload nginx
@@ -149,9 +137,8 @@ systemctl reload nginx
 echo
 echo "=== Setup complete @ $(date -u +%FT%TZ) ==="
 echo
-echo "Services:"
+echo "Service:"
 systemctl --no-pager --lines=0 status wikiwho-rs-server.service || true
-systemctl --no-pager --lines=0 status wikiwho-rs-ingest.service || true
 echo
 echo "Local healthz probe:"
 curl -sS --max-time 5 http://127.0.0.1/healthz || echo "  (curl failed)"
@@ -163,4 +150,3 @@ echo "  Once routed, the public URL serves the WikiWho API."
 echo
 echo "Tail logs:"
 echo "  sudo journalctl -u wikiwho-rs-server -f"
-echo "  sudo journalctl -u wikiwho-rs-ingest -f"

@@ -291,7 +291,7 @@ fn wiki(address: &str, delay: u64, histories: &[&str]) -> Result<()> {
         };
         let mut page = fake::Page {
             id,
-            title: name(path)?.to_owned(),
+            title: name(path)?.replace('_', " "),
             revisions: history.iter().map(revision).collect(),
             ..fake::Page::default()
         };

@@ -2,15 +2,16 @@
 # redeploy.sh — single-command redeploy of the latest code on a
 # wikiwho-rust VPS. Run on the VPS as root (sudo).
 #
-# Pulls main (or a named ref), rebuilds the release binaries, swaps
-# them into /usr/local/bin, restarts the systemd units, and verifies
-# /healthz responds with the new version. Idempotent.
+# Pulls main (or a named ref), rebuilds the release binary, swaps it
+# into /usr/local/bin, restarts the systemd unit, and verifies that
+# /healthz responds. Idempotent.
 #
 # Usage:
 #   sudo wikiwho-redeploy                 # pull main, rebuild, restart
 #   sudo wikiwho-redeploy --ref some-sha  # check out a specific commit
 #   sudo wikiwho-redeploy --wipe-storage  # also rm -rf the storage tree
-#                                         # (use after a SCHEMA_VERSION bump)
+#                                         # (articles are analysed again
+#                                         # when somebody asks for them)
 #
 # The script self-installs a symlink at /usr/local/bin/wikiwho-redeploy
 # on first run, so future invocations need only `sudo wikiwho-redeploy`.
@@ -31,9 +32,10 @@ usage() {
 Usage: sudo wikiwho-redeploy [--wipe-storage] [--ref <branch-or-sha>]
 
 Options:
-  --wipe-storage     Stop services, remove everything under
-                     ${STORAGE_DIR}, then start services. Use after
-                     a storage SCHEMA_VERSION bump.
+  --wipe-storage     Stop the service, remove everything under
+                     ${STORAGE_DIR}, then start it again. Needed
+                     once to get rid of the files of the version with
+                     an ingest daemon, which nobody reads any more.
   --ref <ref>        Check out a specific git ref before building
                      (default: hard reset to origin/main).
   -h, --help         Show this help.
@@ -83,30 +85,37 @@ HEAD_SUBJECT=$(runuser -u "${WIKIWHO_USER}" -- git -C "${REPO_DIR}" log -1 --for
 echo "HEAD now at ${HEAD_SHA}: ${HEAD_SUBJECT}"
 
 # --- Build ---
-echo "--- building release binaries (release, may take a few minutes) ---"
+echo "--- building the release binary (may take a few minutes) ---"
 runuser -u "${WIKIWHO_USER}" -- "${CARGO}" build --release \
     --manifest-path "${REPO_DIR}/Cargo.toml" \
-    --bin wikiwho-server --bin ingest
+    --bin wikiwho-server
 
 # --- Install (overwrites running-process executable; safe on Linux) ---
-echo "--- installing binaries ---"
+echo "--- installing the binary ---"
 install -m 0755 "${REPO_DIR}/target/release/wikiwho-server" /usr/local/bin/wikiwho-server
-install -m 0755 "${REPO_DIR}/target/release/ingest"        /usr/local/bin/ingest
 
-# Pick up any systemd-unit changes that may have shipped in the new code.
+# Until December 2026 there was also an ingest daemon.
+if [[ -e /etc/systemd/system/wikiwho-rs-ingest.service ]]; then
+    systemctl disable --now wikiwho-rs-ingest || true
+    rm -f /etc/systemd/system/wikiwho-rs-ingest.service /usr/local/bin/ingest
+    echo "removed the ingest daemon"
+fi
+
+# Pick up any changes to the systemd unit or nginx that shipped in the new code.
 install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-server.service" /etc/systemd/system/wikiwho-rs-server.service
-install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-ingest.service" /etc/systemd/system/wikiwho-rs-ingest.service
+install -b -m 0644 "${REPO_DIR}/deployment/nginx-site.conf" /etc/nginx/sites-available/wikiwho-rs
 systemctl daemon-reload
+nginx -t && systemctl reload nginx
 
 # --- Restart (optionally wipe storage first) ---
 if [[ "${WIPE_STORAGE}" = "1" ]]; then
     echo "--- wiping storage at ${STORAGE_DIR} ---"
-    systemctl stop wikiwho-rs-ingest wikiwho-rs-server
+    systemctl stop wikiwho-rs-server
     rm -rf "${STORAGE_DIR:?}"/*
-    systemctl start wikiwho-rs-server wikiwho-rs-ingest
+    systemctl start wikiwho-rs-server
 else
-    echo "--- restarting services ---"
-    systemctl restart wikiwho-rs-server wikiwho-rs-ingest
+    echo "--- restarting the service ---"
+    systemctl restart wikiwho-rs-server
 fi
 
 # --- Verify ---
@@ -121,7 +130,6 @@ echo
 
 echo "--- service status ---"
 systemctl --no-pager --lines=0 status wikiwho-rs-server || true
-systemctl --no-pager --lines=0 status wikiwho-rs-ingest || true
 
 echo
 echo "=== redeploy complete @ $(date -u +%FT%TZ) — running ${HEAD_SHA} ==="

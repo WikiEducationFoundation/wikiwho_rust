@@ -530,6 +530,28 @@ async fn many_at_once() {
 }
 
 #[tokio::test]
+async fn too_many_at_once() {
+    let mut wiki = Wiki::default();
+    wiki.delay.0 = Duration::from_millis(400);
+    for id in 1..=1100 {
+        wiki.add(page(id, 0, &format!("Page {id}"), FOX));
+    }
+    let setup = Setup::with(wiki, |config| config.data_patience = Duration::from_secs(1)).await;
+    let ask = |id: usize| {
+        let setup = &setup;
+        async move { setup.get(&format!("/en/api/v1.0.0-beta/rev_content/Page_{id}/")).await }
+    };
+    let answers = futures_util::future::join_all((1..=1100).map(ask)).await;
+    let count = |status: u16| answers.iter().filter(|answer| answer.0 == status).count();
+    // There is room for 1000. The others are not kept waiting.
+    let refused = count(503);
+    assert!((1..=100).contains(&refused), "{refused}");
+    assert_eq!(count(200) + count(408) + refused, 1100);
+    let message = json!({"Error": "There is too much to do. Please try again later."});
+    assert!(answers.iter().all(|answer| answer.0 != 503 || answer.1 == message));
+}
+
+#[tokio::test]
 async fn browsers_and_others() {
     let wiki = Wiki::default();
     wiki.add(page(1, 0, "Red fox", FOX));

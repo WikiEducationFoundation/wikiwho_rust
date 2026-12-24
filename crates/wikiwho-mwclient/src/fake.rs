@@ -164,7 +164,7 @@ impl Wiki {
                 }
                 shown += 1;
             }
-            out["revisions"] = revisions[..shown].iter().map(|r| r.json(with_text)).collect();
+            out["revisions"] = revisions[..shown].iter().map(|r| r.json(get("rvprop"))).collect();
         }
         let mut answer = json!({"query": {"pages": [out]}});
         if let Some(next) = next {
@@ -191,22 +191,23 @@ impl Wiki {
 }
 
 impl Revision {
-    fn json(&self, with_text: bool) -> Value {
-        if with_text {
+    /// `properties` are those of the parameter `rvprop`.
+    fn json(&self, properties: &str) -> Value {
+        let mut out = json!({"revid": self.id});
+        if properties.contains("content") {
             let slot = match &self.text {
                 Some(text) => json!({"contentmodel": "wikitext", "content": text}),
                 None => json!({"contentmodel": "wikitext", "texthidden": true}),
             };
-            return json!({"revid": self.id, "slots": {"main": slot}});
+            out["slots"] = json!({ "main": slot });
         }
-        let text = self.text.as_deref().unwrap_or_default();
-        let mut out = json!({
-            "revid": self.id,
-            "minor": self.minor,
-            "timestamp": time::format(self.timestamp),
-            "size": text.len(),
-            "comment": self.comment,
-        });
+        if !properties.contains("timestamp") {
+            return out;
+        }
+        out["minor"] = json!(self.minor);
+        out["timestamp"] = json!(time::format(self.timestamp));
+        out["size"] = json!(self.text.as_ref().map_or(0, String::len));
+        out["comment"] = json!(self.comment);
         match &self.user {
             Some((id, name)) => (out["userid"], out["user"]) = (json!(id), json!(name)),
             None => out["userhidden"] = json!(true),

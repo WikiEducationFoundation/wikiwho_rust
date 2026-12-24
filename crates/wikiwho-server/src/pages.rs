@@ -21,6 +21,8 @@ use crate::supply::{self, Rest, Source, supply};
 
 /// Jobs that run at the same time. Some need a lot of memory.
 const JOBS: usize = 32;
+/// Jobs that run or wait. Whoever wants another one is turned away.
+const MOST_JOBS: usize = 1000;
 /// `window=full` is refused for pages with more revisions than this.
 pub const LONGEST: usize = 10_000;
 
@@ -32,6 +34,8 @@ pub enum Error {
     NoRevision(u64),
     #[error("the page has more than {LONGEST} revisions")]
     TooLong,
+    #[error("there are too many jobs")]
+    Busy,
     #[error(transparent)]
     MediaWiki(Arc<wikiwho_mwclient::Error>),
     #[error("something went wrong here: {0}")]
@@ -171,7 +175,7 @@ impl Pages {
         loop {
             // A running job may not know about the latest revision yet, but one
             // that we start does.
-            let (mut job, ours) = self.job(wiki, &key, found, wanted);
+            let (mut job, ours) = self.job(wiki, &key, found, wanted)?;
             let outcome = match job.wait_for(Option::is_some).await {
                 Ok(outcome) => outcome.clone(),
                 Err(_) => None,
@@ -197,10 +201,13 @@ impl Pages {
         key: &Key,
         found: &Found,
         wanted: u64,
-    ) -> (watch::Receiver<Option<Outcome>>, bool) {
+    ) -> Result<(watch::Receiver<Option<Outcome>>, bool), Error> {
         let mut jobs = lock(&self.jobs);
         if let Some(job) = jobs.get(key) {
-            return (job.clone(), false);
+            return Ok((job.clone(), false));
+        }
+        if jobs.len() >= MOST_JOBS {
+            return Err(Error::Busy);
         }
         let (sender, receiver) = watch::channel(None);
         jobs.insert(key.clone(), receiver.clone());
@@ -215,7 +222,7 @@ impl Pages {
             lock(&this.jobs).remove(&key);
             sender.send_replace(Some(outcome));
         });
-        (receiver, true)
+        Ok((receiver, true))
     }
 
     async fn update(self: Arc<Self>, wiki: Arc<Wiki>, key: Key, found: Found, wanted: u64) -> Outcome {

@@ -12,13 +12,24 @@ WorkingDirectory=/home/wikiwho/wikiwho_rust
 ExecStart=/usr/local/bin/wikiwho-server
 Restart=on-failure
 RestartSec=5s
+# When stopped, the server completes its answers and writes pages to disk.
+TimeoutStopSec=60s
 
-# Storage root on the VPS root disk (no Cinder volume in initial setup).
+# Analysed articles, on the VPS root disk. Can be deleted at any time.
 Environment=WIKIWHO_STORAGE=/var/lib/wikiwho-rs/storage
 # Bind to localhost; nginx fronts public traffic.
 Environment=WIKIWHO_BIND=127.0.0.1:8088
-# tower-http TraceLayer emits at INFO; lower to "warn" if logs get noisy.
-Environment=RUST_LOG=info,tower_http=info
+# Wikimedia wants to know how to reach whoever is responsible for requests:
+# https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy
+Environment="WIKIWHO_USER_AGENT=wikiwho-rs (https://github.com/WikiEducationFoundation/wikiwho_rust)"
+# "warn" if one line per request is too much.
+Environment=RUST_LOG=info
+# The others, with their defaults (see crates/wikiwho-server/src/config.rs):
+#Environment=WIKIWHO_API_URL=https://{lang}.wikipedia.org/w/api.php
+#Environment=WIKIWHO_MEMORY_MB=256
+#Environment=WIKIWHO_TEXT_REQUESTS=4
+#Environment=WIKIWHO_COLOR_PATIENCE=25
+#Environment=WIKIWHO_DATA_PATIENCE=240
 
 # Minimal hardening.
 NoNewPrivileges=true
