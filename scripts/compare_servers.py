@@ -12,10 +12,15 @@ until the page is ready, the second one is for doing it once more.
 "same origin" says for how many tokens both name the same revision, "same" for how
 many everything is the same. Do not expect 100 %: the original has analysed most
 pages with an older version of the algorithm, and some of the revisions may have
-been hidden since. "colored" counts the tokens that are visible in the HTML.
+been hidden since.
+
+"colored" counts the tokens that are visible in the HTML of each server. "found" says
+how many of those that the second server colors are the same words in the first one's
+HTML. That should be close to 100 %.
 """
 import argparse
 import difflib
+import html
 import json
 import re
 import sys
@@ -55,17 +60,31 @@ class Server:
             time.sleep(1)
 
 
+MARK = re.compile(r'<span class="editor-token[^"]*" id="token-(\d+)">')
+
+
 def colored(answer):
-    return {int(n) for n in re.findall(r'id="token-(\d+)"', answer['extended_html'])}
+    """The words that are visible of each token."""
+    words = {}
+    pieces = MARK.split(answer['extended_html'])
+    for number, text in zip(pieces[1::2], pieces[2::2]):
+        depth = 1
+        for tag in re.finditer(r'<(/?)span\b[^>]*>', text):
+            depth += -1 if tag[1] else 1
+            if depth == 0:
+                text = text[:tag.start()]
+                break
+        words.setdefault(int(number), []).extend(html.unescape(re.sub(r'<[^>]*>', '', text)).split())
+    return {number: found for number, found in words.items() if found}
 
 
-def pairs(ours, theirs):
-    """Tokens of the same revision are the same, unless one side splits text differently."""
-    a, b = ([token['str'] for token in tokens] for tokens in (ours, theirs))
+def pairs(a, b):
+    """The positions of tokens that belong together. For the same revision, these are
+    all of them, unless one side splits text differently."""
     if a == b:
-        return list(zip(ours, theirs))
+        return [(i, i) for i in range(len(a))]
     blocks = difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks()
-    return [(ours[i + k], theirs[j + k]) for i, j, n in blocks for k in range(n)]
+    return [(i + k, j + k) for i, j, n in blocks for k in range(n)]
 
 
 def compare(servers, title):
@@ -80,10 +99,13 @@ def compare(servers, title):
         times += [first, again]
     contents = [server.ask(f'api/v1.0.0-beta/rev_content/{title}/{rev_id}/{EVERYTHING}')[0] for server in servers]
     ours, theirs = (list(content['revisions'][0].values())[0]['tokens'] for content in contents)
-    both = pairs(ours, theirs)
-    origin = sum(a['o_rev_id'] == b['o_rev_id'] for a, b in both)
-    same = sum(a == b for a, b in both)
-    return times, len(ours), len(theirs), origin, same, [len(colored(answer)) for answer in answers]
+    both = pairs(*([token['str'] for token in tokens] for tokens in (ours, theirs)))
+    origin = sum(ours[i]['o_rev_id'] == theirs[j]['o_rev_id'] for i, j in both)
+    same = sum(ours[i] == theirs[j] for i, j in both)
+    colors = [colored(answer) for answer in answers]
+    both = pairs(*([token[1] for token in answer['tokens']] for answer in answers))
+    found = sum(j in colors[1] and colors[0].get(i) == colors[1][j] for i, j in both)
+    return times, [len(ours), len(theirs), origin, same], [*map(len, colors), found]
 
 
 def main():
@@ -95,20 +117,22 @@ def main():
     ap.add_argument('titles', nargs='+')
     a = ap.parse_args()
     servers = [Server(url, a.wiki, a) for url in a.urls]
-    print(f'{"":30}{"first":>17}{"again":>15}{"tokens":>16}{"same origin":>13}{"same":>9}{"colored":>16}')
-    total = [0, 0, 0]
+    print(f'{"":30}{"first":>17}{"again":>15}{"tokens":>16}{"same origin":>13}{"same":>9}{"colored":>16}'
+          f'{"found":>9}')
+    total = [0] * 5
     for title in a.titles:
         try:
-            (a1, a2, b1, b2), ours, theirs, origin, same, spans = compare(servers, title)
+            (a1, a2, b1, b2), (ours, theirs, origin, same), (here, there, found) = compare(servers, title)
         except (ValueError, OSError) as error:
             print(f'{title[:29]:30}{error}', flush=True)
             continue
         most = max(ours, theirs, 1)
-        total = [total[0] + most, total[1] + origin, total[2] + same]
+        total = [x + y for x, y in zip(total, (most, origin, same, there, found))]
         print(f'{title[:29]:30}{a1:8.2f} {b1:8.2f}{a2:7.2f} {b2:7.2f}{ours:8} {theirs:7}{origin / most:13.2%}'
-              f'{same / most:9.2%}{spans[0]:8} {spans[1]:7}', flush=True)
+              f'{same / most:9.2%}{here:8} {there:7}{found / max(there, 1):9.2%}', flush=True)
     if total[0]:
-        print(f'{"total":61}{total[0]:16}{total[1] / total[0]:13.2%}{total[2] / total[0]:9.2%}')
+        most, origin, same, there, found = total
+        print(f'{"total":61}{most:16}{origin / most:13.2%}{same / most:9.2%}{there:16}{found / max(there, 1):9.2%}')
     else:
         sys.exit(1)
 
