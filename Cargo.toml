@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wikiwho-attribute", "crates/wikiwho-parity", "crates/wikiwho-storage"]
+members = ["crates/wikiwho-attribute", "crates/wikiwho-mwclient", "crates/wikiwho-parity", "crates/wikiwho-storage"]
 
 [workspace.package]
 edition = "2024"
@@ -19,6 +19,7 @@ opt-level = 3
 # Shared deps so crates pin to the same versions. Add here, reference in
 # member Cargo.toml as `dep = { workspace = true }`.
 [workspace.dependencies]
+axum = "0.8"
 md-5 = "0.10"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 regex = "1"
@@ -26,5 +27,5 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 anyhow = "1"
 thiserror = "2"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "http2", "gzip"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
