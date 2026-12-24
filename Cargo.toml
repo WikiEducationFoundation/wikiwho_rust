@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wikiwho-attribute", "crates/wikiwho-mwclient", "crates/wikiwho-parity", "crates/wikiwho-storage"]
+members = ["crates/wikiwho-attribute", "crates/wikiwho-mwclient", "crates/wikiwho-parity", "crates/wikiwho-storage", "crates/wikiwho-whocolor"]
 
 [workspace.package]
 edition = "2024"

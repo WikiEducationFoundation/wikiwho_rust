@@ -23,3 +23,4 @@ mod vocab;
 pub use analyzer::{Analyzer, NewRevision};
 pub use history::Histories;
 pub use page::{Change, Editor, Lists, Page, ParagraphId, Revision, SentenceId, Strings, TokenId};
+pub use split::tokenize;

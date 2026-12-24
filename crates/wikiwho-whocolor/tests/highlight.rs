@@ -1,0 +1,194 @@
+//! What gets a span, and which one. The rules are those of the reference.
+
+use wikiwho_attribute::{Analyzer, NewRevision};
+use wikiwho_whocolor::highlight;
+
+fn tokens(wikitext: &str) -> Vec<String> {
+    let mut analyzer = Analyzer::new();
+    analyzer.push(NewRevision { rev_id: 1, text: wikitext.to_owned(), ..NewRevision::default() });
+    let page = analyzer.page();
+    page.revision_tokens(0).into_iter().map(|token| page.tokens.get(token).to_owned()).collect()
+}
+
+/// Mark up a page, and write `{text|token}` instead of a `<span>`.
+fn marked(wikitext: &str, html: &str) -> String {
+    let tokens = tokens(wikitext);
+    let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    let mut rest = &highlight(html, &tokens, |_| "7")[..];
+    let mut out = String::new();
+    let mut open = Vec::new();
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let (tag, after) = rest[at..].split_at(rest[at..].find('>').unwrap() + 1);
+        rest = after;
+        if let Some(id) = tag.strip_prefix("<span class=\"editor-token token-editor-7\" id=\"token-") {
+            let token: usize = id.strip_suffix("\">").unwrap().parse().unwrap();
+            open.push(Some(tokens[token]));
+            out.push('{');
+        } else {
+            let ours = match tag {
+                "</span>" => open.pop().unwrap(),
+                _ => {
+                    if tag.starts_with("<span") {
+                        open.push(None);
+                    }
+                    None
+                }
+            };
+            match ours {
+                Some(token) => out += &format!("|{token}}}"),
+                None => out.push_str(tag),
+            }
+        }
+    }
+    assert!(open.is_empty());
+    out + rest
+}
+
+#[test]
+fn text_gets_one_span_per_token() {
+    assert_eq!(
+        marked(
+            "The ''quick'' brown &ndash; fox (&amp; co.)",
+            "<p>The <i>quick</i> brown – fox (&amp; co.)\n</p>"
+        ),
+        "<p>{The|the} <i>{quick|quick}</i>{ brown|brown}{ –|&}{ fox|fox}{ (|(}{&amp;|&}{ co|co}{.|.}{)|)}\n</p>",
+    );
+}
+
+#[test]
+fn links_and_images_get_one_span() {
+    assert_eq!(
+        marked(
+            "See [[Red fox|the ''fox'' itself]], [https://example.org/a?b=c a page] or [[den]]s.",
+            "<p>See <a href=\"/wiki/Red_fox\" title=\"Red fox\">the <i>fox</i> itself</a>, \
+             <a rel=\"nofollow\" class=\"external text\" href=\"https://example.org/a?b=c\">a page</a> or \
+             <a href=\"/wiki/Den\" title=\"Den\">dens</a>.</p>",
+        ),
+        "<p>{See|see}{ <a href=\"/wiki/Red_fox\" title=\"Red fox\">the <i>fox</i> itself</a>|[[}{,|,}\
+         { <a rel=\"nofollow\" class=\"external text\" href=\"https://example.org/a?b=c\">a page</a>|[}{ or|or}\
+         { <a href=\"/wiki/Den\" title=\"Den\">dens</a>|[[}{.|.}</p>",
+    );
+    assert_eq!(
+        marked(
+            "[[File:Fox.jpg|thumb|A [[fox]], asleep]] Foxes sleep.",
+            "<figure typeof=\"mw:File/Thumb\"><a href=\"/wiki/File:Fox.jpg\"><img src=\"x\"></a>\
+             <figcaption>A <a href=\"/wiki/Fox\">fox</a>, asleep</figcaption></figure>\n<p>Foxes sleep.</p>",
+        ),
+        "{<figure typeof=\"mw:File/Thumb\"><a href=\"/wiki/File:Fox.jpg\"><img src=\"x\"></a>\
+         <figcaption>A <a href=\"/wiki/Fox\">fox</a>, asleep</figcaption></figure>|[[}\n\
+         <p>{Foxes|foxes}{ sleep|sleep}{.|.}</p>",
+    );
+}
+
+#[test]
+fn what_nobody_wrote_there_gets_none() {
+    // The text of a template, the table of contents and links to edit.
+    assert_eq!(
+        marked(
+            "{{Short description|Animal}}\n== Diet ==\nBerries {{citation needed|date=May 2026}}.<!-- and? -->",
+            "<div class=\"shortdescription\">Animal</div><div id=\"toc\" class=\"toc\"><a href=\"#Diet\">Diet</a></div>\n\
+             <h2>Diet<span class=\"mw-editsection\">[<a href=\"/w/index.php?title=Fox\">edit</a>]</span></h2>\n\
+             <p>Berries [<i>citation needed</i>].</p>",
+        ),
+        "<div class=\"shortdescription\">{Animal|animal}</div>\
+         <div id=\"toc\" class=\"toc\"><a href=\"#Diet\">Diet</a></div>\n\
+         <h2>{Diet|diet}<span class=\"mw-editsection\">[<a href=\"/w/index.php?title=Fox\">edit</a>]</span></h2>\n\
+         <p>{Berries|berries} [<i>citation needed</i>]{.|.}</p>",
+    );
+}
+
+#[test]
+fn footnotes_are_found_in_the_list() {
+    let note = |id: &str, body: &str| {
+        format!(
+            "<li id=\"cite_note-{id}\"><span class=\"mw-cite-backlink\"><b>^</b></span> \
+             <span class=\"reference-text\">{body}</span></li>"
+        )
+    };
+    let mark = "<sup class=\"reference\"><a href=\"#cite_note-1\">[1]</a></sup>";
+    // A template gets a single span, even if there is something next to it.
+    assert_eq!(
+        marked(
+            "Foxes<ref>{{cite book|title=Foxes|last=Doe}}</ref> eat<ref name=\"Roe 9\">See Roe. {{ISBN|123}}</ref> \
+             mice.<ref>Doe, page 7.</ref> {{reflist}}",
+            &format!(
+                "<p>Foxes{mark} eat{mark} mice.{mark}</p><ol class=\"references\">{}{}{}</ol>",
+                note("1", "Doe. <i>Foxes</i>."),
+                note("Roe_9-2", "See Roe. <a href=\"/wiki/ISBN\">ISBN</a> 123."),
+                note("3", "Doe, page 7."),
+            ),
+        ),
+        format!(
+            "<p>{{Foxes|foxes}}{mark}{{ eat|eat}}{mark}{{ mice|mice}}{{.|.}}{mark}</p><ol class=\"references\">{}{}{}</ol>",
+            note("1", "{Doe. <i>Foxes</i>.|{{}"),
+            note("Roe_9-2", "{See|see}{ Roe|roe}{.|.} {<a href=\"/wiki/ISBN\">ISBN</a> 123.|{{}"),
+            note("3", "{Doe|doe}{,|,}{ page|page}{ 7|7}{.|.}"),
+        ),
+    );
+}
+
+#[test]
+fn captions_in_a_gallery_are_not_mistaken_for_file_names() {
+    let text = "<gallery>\nFile:Red fox.jpg|Red fox\nDatei:Fox 2.png\n</gallery>";
+    let tokens = tokens(text);
+    let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    let html = highlight("<ul class=\"gallery\"><li>Red fox</li><li></li></ul>", &tokens, |_| "7");
+    let second = tokens.iter().rposition(|&token| token == "red").unwrap();
+    assert!(html.contains(&format!("id=\"token-{second}\">Red<")), "{html}");
+}
+
+#[test]
+fn other_scripts() {
+    assert_eq!(
+        marked("狐は[[動物]]である。", "<p>狐は<a href=\"/wiki/%E5%8B%95%E7%89%A9\">動物</a>である。</p>"),
+        "<p>{狐|狐}{は|は}{<a href=\"/wiki/%E5%8B%95%E7%89%A9\">動物</a>|[[}{で|で}{あ|あ}{る|る}{。|。}</p>",
+    );
+    assert_eq!(
+        marked("İstanbul'da ΟΔΟΣ 5&nbsp;km", "<p>İstanbul'da ΟΔΟΣ 5&#160;km</p>"),
+        "<p>{İstanbul|i̇stanbul}{'|'}{da|da}{ ΟΔΟΣ|οδος}{ 5|5}{&#160;km|km}</p>",
+    );
+    assert_eq!(marked("ثعلب '''أحمر'''", "<p>ثعلب <b>أحمر</b></p>"), "<p>{ثعلب|ثعلب} <b>{أحمر|أحمر}</b></p>",);
+}
+
+#[test]
+fn strange_html_is_left_alone() {
+    for html in [
+        "",
+        "<",
+        "a < b",
+        "<b>a",
+        "a</b>",
+        "<b><i>a</b></i> a",
+        "<a href=\"a",
+        "<!-- a",
+        "<style>a</style",
+        "&",
+        "&;&#;&#x;&#xffffffff;&#0;a",
+        "<li id=\"cite_note-a-1\">a",
+        "<span class=\"reference-text\">a</span>",
+        "\u{a0}a\u{a0}\u{feff}é\u{301}",
+    ] {
+        for text in [
+            "",
+            "a",
+            "<ref name=a>a</ref> [[a]] {{a}}",
+            "a a a",
+            "<ref",
+            "[[",
+            "}}",
+            "&#;",
+            "<ref>[[</ref>]]",
+        ] {
+            let tokens = tokens(text);
+            let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
+            let marked = highlight(html, &tokens, |_| "7");
+            let mut plain = marked.replace("</span>", "");
+            while let Some(at) = plain.find("<span class=\"editor-token") {
+                let end = at + plain[at..].find('>').unwrap();
+                plain.replace_range(at..=end, "");
+            }
+            assert_eq!(plain, html.replace("</span>", ""), "{text}");
+        }
+    }
+}

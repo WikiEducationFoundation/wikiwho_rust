@@ -44,8 +44,7 @@ async fn wiki() -> (Arc<Wiki>, Client) {
 #[tokio::test]
 async fn pages_are_found_in_every_way() {
     let (_wiki, client) = wiki().await;
-    let expected =
-        PageInfo { id: 5, namespace: 2, title: "User:A/sandbox".to_owned(), latest: 1299 };
+    let expected = PageInfo { id: 5, namespace: 2, title: "User:A/sandbox".to_owned(), latest: 1299 };
     for page in [title("User:A/sandbox"), title("Old_name"), PageRef::Id(5), PageRef::Revision(107)] {
         let (info, listing) = client.look_up(&page, 3).await.unwrap().unwrap();
         assert_eq!(info, expected);
@@ -107,6 +106,4 @@ async fn busy_sites_are_asked_again() {
     assert_eq!(rendered.rev_id, 103);
     assert!(rendered.html.contains("text 3 text 3"));
     assert_eq!(wiki.take_log().len(), 3);
-    let long = "'''x''' ".repeat(10_000);
-    assert!(client.render_text("A", &long).await.unwrap().contains(&long));
 }

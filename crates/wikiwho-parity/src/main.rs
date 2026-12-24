@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use wikiwho_attribute::{Analyzer, Editor, NewRevision};
+use wikiwho_parity::markup::{Page, matching, visible};
 use wikiwho_parity::{Dump, Random, Resume, digest, read_history};
 
 const USAGE: &str = "\
@@ -16,6 +17,8 @@ usage: wikiwho-parity real DUMPS HISTORY.json...
            compare with dumps made by scripts/reference_dump.py
        wikiwho-parity random FILE.jsonl...
            check histories made by scripts/reference_fuzz.py
+       wikiwho-parity markup [--show N] FILE.jsonl...
+           compare with pages marked up by scripts/reference_highlight.py
        wikiwho-parity ids [--resume]
            print token ids for histories on standard input, for scripts";
 
@@ -25,6 +28,8 @@ fn main() -> Result<()> {
     match args[..] {
         ["real", dumps, ref histories @ ..] if !histories.is_empty() => real(dumps, histories),
         ["random", ref files @ ..] if !files.is_empty() => random(files),
+        ["markup", "--show", count, ref files @ ..] => markup(files, count.parse()?),
+        ["markup", ref files @ ..] => markup(files, 0),
         ["ids"] => ids(Resume::Never),
         ["ids", "--resume"] => ids(Resume::Every(1)),
         _ => bail!(USAGE),
@@ -147,6 +152,88 @@ fn random(files: &[&str]) -> Result<()> {
     if different > 0 {
         bail!("there are differences");
     }
+    Ok(())
+}
+
+fn markup(files: &[&str], show: usize) -> Result<()> {
+    println!(
+        "{:44} {:>7} {:>7} {:>6} {:>7} {:>6} {:>6} {:>6}",
+        "", "words", "same", "%", "missing", "wrong", "more", "ms"
+    );
+    let mut total = [0; 5];
+    let mut time = Duration::ZERO;
+    for file in files {
+        for line in std::fs::read_to_string(file)?.lines() {
+            let page = Page::parse(line)?;
+            let start = Instant::now();
+            let ours = page.highlight();
+            let elapsed = start.elapsed();
+            let (ours, theirs) = (visible(&ours), visible(&page.expected));
+            // words, same, missing, wrong, more
+            let mut counts = [theirs.len(), 0, 0, 0, 0];
+            let mut shown = [0; 5];
+            for (x, y) in matching(&theirs, &ours) {
+                let kind = match (theirs[x].token, ours[y].token) {
+                    (Some(a), Some(b)) if a == b => 1,
+                    (Some(_), None) => 2,
+                    (Some(_), Some(_)) => 3,
+                    (None, Some(_)) => 4,
+                    (None, None) => continue,
+                };
+                counts[kind] += 1;
+                shown[kind] += 1;
+                if kind > 1 && shown[kind] <= show {
+                    let context = |words: &[wikiwho_parity::markup::Word], at: usize| {
+                        let words = &words[at.saturating_sub(5)..words.len().min(at + 6)];
+                        words
+                            .iter()
+                            .map(|word| match word.token {
+                                Some(token) => format!("{}/{token}", word.text),
+                                None => word.text.clone(),
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    };
+                    let kind = ["", "", "missing", "wrong", "more"][kind];
+                    println!(
+                        "    {kind} {:?}\n        ref  {}\n        ours {}",
+                        theirs[x].text,
+                        context(&theirs, x),
+                        context(&ours, y)
+                    );
+                }
+            }
+            let percent = |counts: &[usize; 5]| {
+                100.0 * counts[1] as f64 / (counts[1] + counts[2] + counts[3]).max(1) as f64
+            };
+            println!(
+                "{:44} {:>7} {:>7} {:>6.2} {:>7} {:>6} {:>6} {:>6.1}",
+                page.title.chars().take(44).collect::<String>(),
+                counts[0],
+                counts[1],
+                percent(&counts),
+                counts[2],
+                counts[3],
+                counts[4],
+                elapsed.as_secs_f64() * 1e3
+            );
+            for (total, count) in total.iter_mut().zip(counts) {
+                *total += count;
+            }
+            time += elapsed;
+        }
+    }
+    println!(
+        "{:44} {:>7} {:>7} {:>6.2} {:>7} {:>6} {:>6} {:>6.1}",
+        "total",
+        total[0],
+        total[1],
+        100.0 * total[1] as f64 / (total[1] + total[2] + total[3]).max(1) as f64,
+        total[2],
+        total[3],
+        total[4],
+        time.as_secs_f64() * 1e3
+    );
     Ok(())
 }
 

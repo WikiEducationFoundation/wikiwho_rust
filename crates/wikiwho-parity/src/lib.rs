@@ -7,6 +7,8 @@
 //! * [`Random`]: a large number of random page histories together with digests of
 //!   the result (`scripts/reference_fuzz.py`).
 
+pub mod markup;
+
 use anyhow::{Context, Result, bail, ensure};
 use md5::{Digest, Md5};
 use serde_json::{Value, json};

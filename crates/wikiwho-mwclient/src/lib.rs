@@ -230,8 +230,7 @@ impl Client {
                 vec![("oldid", id.as_str())]
             }
         };
-        parameters.extend([("action", "parse"), ("prop", "text|revid")]);
-        parameters.extend(RENDERING);
+        parameters.extend([("action", "parse"), ("prop", "text|revid"), ("disablelimitreport", "1")]);
         let answer = match self.request(&parameters, Patience::Little).await {
             Err(Error::Api { code, .. })
                 if ["missingtitle", "invalidtitle", "nosuchrevid", "nosuchpageid", "pagecannotexist"]
@@ -243,21 +242,6 @@ impl Client {
         };
         let parse: RawParse = serde_json::from_slice(&answer).map_err(nonsense)?;
         Ok(Some(Rendered { rev_id: parse.parse.revid, html: parse.parse.text }))
-    }
-
-    /// The HTML of any wikitext, as if it was the text of the page `title`.
-    pub async fn render_text(&self, title: &str, wikitext: &str) -> Result<String> {
-        let mut parameters = vec![
-            ("action", "parse"),
-            ("prop", "text"),
-            ("title", title),
-            ("text", wikitext),
-            ("contentmodel", "wikitext"),
-        ];
-        parameters.extend(RENDERING);
-        let answer = self.request(&parameters, Patience::Little).await?;
-        let parse: RawParse = serde_json::from_slice(&answer).map_err(nonsense)?;
-        Ok(parse.parse.text)
     }
 
     async fn query(&self, parameters: &[(&str, &str)], patience: Patience) -> Result<Answer> {
@@ -288,7 +272,8 @@ impl Client {
                     }
                 }
                 Ok(response) => {
-                    let after = response.headers().get(RETRY_AFTER).and_then(|v| v.to_str().ok()?.parse().ok());
+                    let after =
+                        response.headers().get(RETRY_AFTER).and_then(|v| v.to_str().ok()?.parse().ok());
                     (Error::Status(response.status()), after.map(Duration::from_secs))
                 }
                 Err(error) => (error.into(), None),
@@ -305,8 +290,6 @@ impl Client {
 }
 
 const REVISION_INFO: &str = "ids|timestamp|user|userid|comment|flags|size|sha1";
-/// Links and headings the way the Dashboard expects them.
-const RENDERING: [(&str, &str); 2] = [("parser", "legacy"), ("disablelimitreport", "1")];
 
 fn nonsense(error: serde_json::Error) -> Error {
     Error::Nonsense(error.to_string())

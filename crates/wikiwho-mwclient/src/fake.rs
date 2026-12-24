@@ -170,9 +170,6 @@ impl Wiki {
     }
 
     fn parse(&self, p: &Parameters) -> Option<Value> {
-        if let Some(text) = p.get("text") {
-            return Some(json!({"parse": {"title": p.get("title"), "text": (self.render)(text)}}));
-        }
         let number = |name: &str| p.get(name)?.parse::<u64>().ok();
         let page = match (p.get("page"), number("pageid"), number("oldid")) {
             (Some(title), ..) => self.by_title(title, p.contains_key("redirects")),

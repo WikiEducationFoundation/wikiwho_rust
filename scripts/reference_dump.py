@@ -92,4 +92,5 @@ def main():
             stem, len(revs), len(ww.spam_ids), len(ww.tokens), ms, ms / max(1, len(revs))), flush=True)
 
 
-main()
+if __name__ == '__main__':
+    main()

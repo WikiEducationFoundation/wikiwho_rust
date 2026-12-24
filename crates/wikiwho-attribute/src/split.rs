@@ -320,6 +320,24 @@ fn lone_token(c: char) -> bool {
 
 /// `split_into_tokens`: append the interned tokens of lowercase `text`.
 pub fn tokens(text: &str, vocab: &mut Vocab, out: &mut Vec<StrId>) {
+    scan(text, |from, to, known| {
+        out.push(match known {
+            Some(id) => id,
+            // The reference spells a literal pipe 'ææææ' while splitting.
+            None if &text[from..to] == "ææææ" => vocab::PIPE,
+            None => vocab.intern(&text[from..to]),
+        });
+    });
+}
+
+/// Find the tokens of any lowercase text.
+pub fn tokenize(text: &str, mut f: impl FnMut(std::ops::Range<usize>)) {
+    scan(text, |from, to, _| f(from..to));
+}
+
+/// Call `f` with the range of each token, and its id if that is fixed.
+#[inline]
+fn scan(text: &str, mut f: impl FnMut(usize, usize, Option<StrId>)) {
     let b = text.as_bytes();
     let mut i = 0;
     let mut word = 0; // start of the current run of word bytes
@@ -340,15 +358,13 @@ pub fn tokens(text: &str, vocab: &mut Vocab, out: &mut Vec<StrId>) {
             }
         }
         if i > word {
-            let s = &text[word..i];
-            // The reference spells a literal pipe 'ææææ' while splitting.
-            out.push(if s == "ææææ" { vocab::PIPE } else { vocab.intern(s) });
+            f(word, i, None);
         }
         if i >= b.len() {
             return;
         }
         if let Some(len) = wide {
-            out.push(vocab.intern(&text[i..i + len]));
+            f(i, i + len, None);
             i += len;
         } else if CLASS[b[i] as usize] == SYMBOL {
             let next = |k: usize| b.get(i + k).copied();
@@ -361,7 +377,7 @@ pub fn tokens(text: &str, vocab: &mut Vocab, out: &mut Vec<StrId>) {
                 b'-' if b[i..].starts_with(b"-->") => (vocab::CLOSE_COMMENT, 3),
                 c => (PUNCTUATION[c as usize], 1),
             };
-            out.push(id);
+            f(i, i + len, Some(id));
             i += len;
         } else {
             i += 1;
