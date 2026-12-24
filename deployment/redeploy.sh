@@ -71,6 +71,12 @@ fi
 
 # --- Pull ---
 echo "--- pulling latest code ---"
+# Until December 2026 the setup cloned only the last commit of main. Get the rest,
+# so that --ref can be any branch or commit.
+runuser -u "${WIKIWHO_USER}" -- git -C "${REPO_DIR}" remote set-branches origin '*'
+if [[ -f "${REPO_DIR}/.git/shallow" ]]; then
+    runuser -u "${WIKIWHO_USER}" -- git -C "${REPO_DIR}" fetch --unshallow origin
+fi
 runuser -u "${WIKIWHO_USER}" -- git -C "${REPO_DIR}" fetch --tags origin
 if [[ -n "${REF}" ]]; then
     runuser -u "${WIKIWHO_USER}" -- git -C "${REPO_DIR}" checkout "${REF}"

@@ -120,5 +120,11 @@ revisions and 160,554 / 160,554 tokens, before and after. The real `Wikipedia:Sa
 sentences in an emptied sandbox has colors. An extreme sandbox, 300 KB that were deleted and restored
 250 times, takes 3 s and 1 GB of memory, because each token then has 500 entries in `in` and `out`.
 
+**The old server is still up:** <https://wikiwho-rs.wmcloud.org> runs the version of May. That one
+loads the whole history of a page into memory, however long it is, so do not ask it for pages like
+`Wikipedia:Sandbox`. A test request on this day did that. The job ends when the service is restarted.
+The server's clone of this repository has only `main`, so `--ref` with a branch failed there.
+`redeploy.sh` now gets the rest, and the steps in DEPLOY.md were tried on an imitation of the server.
+
 **Next session likely starts with:** trying it on Wikimedia Cloud (DEPLOY.md), and comparing a few
 hundred pages with production from there (`scripts/compare_servers.py`).

@@ -85,7 +85,7 @@ CARGO="${WIKIWHO_HOME}/.cargo/bin/cargo"
 # --- 4. repo clone / pull -------------------------------------------
 
 if [[ ! -d "${REPO_DIR}/.git" ]]; then
-    runuser -u "${WIKIWHO_USER}" -- git clone --depth=1 --branch "${REPO_REF}" \
+    runuser -u "${WIKIWHO_USER}" -- git clone --branch "${REPO_REF}" \
         "${REPO_URL}" "${REPO_DIR}"
 else
     runuser -u "${WIKIWHO_USER}" -- git -C "${REPO_DIR}" fetch origin "${REPO_REF}"

@@ -83,14 +83,14 @@ restarts and checks `/healthz`.
 
 **From the version of May 2026:** add `--wipe-storage` the first time, to get rid of the
 old files. Nobody reads them any more. The ingest daemon is removed automatically. On that
-machine, `wikiwho-redeploy` still is the old script when you run it for the first time.
-So log in and run the new one instead:
+machine, `wikiwho-redeploy` still is the old script when you run it for the first time,
+and the clone has nothing but `main`. So log in, and get and run the new script instead:
 
 ```sh
-sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust fetch origin
-sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust checkout main
-sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust pull --ff-only
-sudo bash /home/wikiwho/wikiwho_rust/deployment/redeploy.sh --wipe-storage
+ref=main  # or another branch
+sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust fetch origin $ref
+sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust checkout --detach FETCH_HEAD
+sudo bash /home/wikiwho/wikiwho_rust/deployment/redeploy.sh --ref $ref --wipe-storage
 ```
 
 ## Before the Dashboard uses it
