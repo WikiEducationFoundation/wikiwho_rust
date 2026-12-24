@@ -1,11 +1,21 @@
 //! The whole server, asked over HTTP, with an imitation of Wikipedia.
 
-use std::sync::Arc;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use futures_util::stream;
 use serde_json::{Value, json};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::task::JoinHandle;
 use wikiwho_mwclient::fake::{Page, Revision, Wiki};
-use wikiwho_server::{App, Config, router};
+use wikiwho_server::{App, Config, router, watch};
 
 const ALL: &str = "o_rev_id=true&editor=true&token_id=true&in=true&out=true";
 /// MD5 of `0|1.2.3.4`.
@@ -16,6 +26,7 @@ struct Setup {
     config: Config,
     app: Arc<App>,
     url: String,
+    watching: JoinHandle<()>,
     http: reqwest::Client,
     _storage: tempfile::TempDir,
 }
@@ -31,18 +42,20 @@ impl Setup {
         let mut config = Config {
             storage: storage.path().to_owned(),
             api_url: wiki.serve().await.unwrap(),
+            events_url: String::new(),
             ..Config::default()
         };
         adapt(&mut config);
-        let (app, url) = start(&config).await;
+        let (app, url, watching) = start(&config).await;
         let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().unwrap();
-        Self { wiki, config, app, url, http, _storage: storage }
+        Self { wiki, config, app, url, watching, http, _storage: storage }
     }
 
     /// Nothing is left except for what is on disk.
     async fn restart(&mut self) {
         self.app.finish().await;
-        (self.app, self.url) = start(&self.config).await;
+        self.watching.abort();
+        (self.app, self.url, self.watching) = start(&self.config).await;
         self.wiki.take_log();
     }
 
@@ -70,13 +83,14 @@ impl Setup {
     }
 }
 
-async fn start(config: &Config) -> (Arc<App>, String) {
+async fn start(config: &Config) -> (Arc<App>, String, JoinHandle<()>) {
     let app = App::new(config.clone()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let router = router(app.clone());
     tokio::spawn(async move { axum::serve(listener, router).await });
-    (app, url)
+    let watching = tokio::spawn(watch(app.clone()));
+    (app, url, watching)
 }
 
 /// A page to which Ann, who has an account, and somebody without one contribute
@@ -438,6 +452,249 @@ async fn hidden_and_deleted_revisions() {
     setup.wiki.take_log();
     let answer = setup.success("/en/api/v1.0.0-beta/rev_content/Red_fox/100009/?o_rev_id=true").await;
     assert_eq!(origins(&answer, "100009"), [100_009, 100_001, 100_003, 100_009, 100_001]);
+}
+
+/// An imitation of Wikimedia's streams of events.
+#[derive(Default)]
+struct Streams {
+    connections: Mutex<Vec<Connection>>,
+}
+
+struct Connection {
+    stream: String,
+    /// Where the client wants to go on.
+    place: Option<String>,
+    sender: UnboundedSender<String>,
+}
+
+const VISIBILITY: &str = "mediawiki.revision-visibility-change";
+const DELETE: &str = "mediawiki.page-delete";
+
+impl Streams {
+    async fn serve() -> (Arc<Self>, String) {
+        let streams = Arc::new(Self::default());
+        let router = Router::new().route("/{name}", get(Self::connect)).with_state(streams.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        (streams, url)
+    }
+
+    async fn connect(
+        State(this): State<Arc<Self>>,
+        Path(stream): Path<String>,
+        headers: HeaderMap,
+    ) -> Response {
+        let place = headers.get("last-event-id").map(|id| id.to_str().unwrap().to_owned());
+        let status =
+            if place.as_deref() == Some("long ago") { StatusCode::BAD_REQUEST } else { StatusCode::OK };
+        let (sender, receiver) = unbounded_channel();
+        this.connections.lock().unwrap().push(Connection { stream, place, sender });
+        let body = stream::unfold(receiver, async |mut receiver| {
+            Some((Ok::<String, Infallible>(receiver.recv().await?), receiver))
+        });
+        (status, Body::from_stream(body)).into_response()
+    }
+
+    /// The places at which clients wanted to begin, as soon as there have been
+    /// `n` connections.
+    async fn places(&self, stream: &str, n: usize) -> Vec<Option<String>> {
+        eventually(|| {
+            let connections = self.connections.lock().unwrap();
+            let places = connections.iter().filter(|c| c.stream == stream).map(|c| c.place.clone());
+            Some(places.collect::<Vec<_>>()).filter(|places| places.len() == n)
+        })
+        .await
+    }
+
+    /// Send an event to whoever has connected last.
+    fn send(&self, stream: &str, id: &str, event: &Value) {
+        let connections = self.connections.lock().unwrap();
+        let connection = connections.iter().rfind(|c| c.stream == stream).unwrap();
+        connection.sender.send(format!("event: message\nid: {id}\ndata: {event}\n\n")).unwrap();
+    }
+}
+
+/// What is hidden can be a text, a user, or a comment.
+fn hidden(domain: &str, page_id: u64, what: &str) -> Value {
+    let before = json!({"text": true, "user": true, "comment": true});
+    let mut after = before.clone();
+    after[what] = json!(false);
+    let (meta, prior_state) = (json!({ "domain": domain }), json!({ "visibility": before }));
+    json!({"meta": meta, "page_id": page_id, "visibility": after, "prior_state": prior_state})
+}
+
+async fn eventually<T>(mut find: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..1000 {
+        if let Some(found) = find() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("this takes too long");
+}
+
+#[tokio::test]
+async fn what_is_hidden_later_is_forgotten() {
+    let wiki = Wiki::default();
+    for (id, namespace, title) in [(1, 0, "Red fox"), (2, 0, "Fox"), (3, 0, "Reynard"), (4, 2, "User:Fox")] {
+        wiki.add(page(id, namespace, title, FOX));
+    }
+    let (streams, url) = Streams::serve().await;
+    let setup = Setup::with(wiki, |config| config.events_url = url).await;
+    let stored = |id: u64| setup.config.storage.join(format!("en/0/{id}.wwp"));
+    let place = |stream: &str| setup.config.storage.join(format!("{stream}.json"));
+    for stream in [VISIBILITY, DELETE] {
+        assert_eq!(streams.places(stream, 1).await, [None]);
+        // From time to time there are events that say nothing.
+        streams.send(stream, "1", &json!({"meta": {"domain": "canary"}}));
+        eventually(|| place(stream).exists().then_some(())).await;
+    }
+
+    // Who wrote the word "jumps", and in which revision?
+    let origin = async |path: &str| {
+        let answer = setup.success(&format!("/en/api/v1.0.0-beta/rev_content/{path}&{ALL}")).await;
+        let tokens = answer["revisions"][0].as_object().unwrap().values().next().unwrap()["tokens"].clone();
+        let token = tokens.as_array().unwrap().iter().find(|token| token["str"] == "jumps").unwrap().clone();
+        (token["o_rev_id"].as_u64().unwrap() % 100_000, token["editor"].as_str().unwrap().to_owned())
+    };
+    let (before, after) = ((2, "0|1.2.3.4".to_owned()), (3, "5".to_owned()));
+    for path in ["Red_fox/?", "Red_fox/?window=9", "Fox/?", "Reynard/?", "User:Fox/?"] {
+        assert_eq!(origin(path).await, before, "{path}");
+    }
+    setup.success("/en/whocolor/v1.0.0-beta/Red_fox/").await;
+    setup.app.finish().await;
+    assert!(stored(1).exists() && stored(2).exists() && stored(3).exists());
+
+    // Even if nobody told us, we do not show the hidden revision itself.
+    for id in [1, 4] {
+        setup.wiki.edit(id, |page| page.revisions[1].text = None);
+    }
+    for path in ["Red_fox/100002/", "rev_id/100002/", "User:Fox/400002/"] {
+        let (status, answer) = setup.get(&format!("/en/api/v1.0.0-beta/rev_content/{path}")).await;
+        assert_eq!(status, 400, "{answer}");
+    }
+
+    // These do not matter.
+    streams.send(VISIBILITY, "2", &hidden("en.wikipedia.org", 1, "comment"));
+    streams.send(VISIBILITY, "3", &hidden("de.wikipedia.org", 1, "text"));
+    // But these do.
+    streams.send(VISIBILITY, "4", &hidden("en.wikipedia.org", 4, "user"));
+    assert_eq!(origin("Red_fox/?").await, before);
+    streams.send(VISIBILITY, "5", &hidden("en.wikipedia.org", 1, "text"));
+    eventually(|| (!stored(1).exists()).then_some(())).await;
+    setup.wiki.delete(3);
+    streams.send(DELETE, "2", &json!({"meta": {"domain": "en.wikipedia.org"}, "page_id": 3}));
+    eventually(|| (!stored(3).exists()).then_some(())).await;
+    // The files are removed first, and answers last.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    setup.requests();
+    assert_eq!(origin("Fox/?").await, before);
+    assert_eq!(setup.requests(), (0, 0, 0), "others are not affected");
+    for path in ["Red_fox/?", "Red_fox/?window=9", "User:Fox/?"] {
+        assert_eq!(origin(path).await, after, "{path}");
+        assert_eq!(setup.requests(), (1, 1, 0));
+    }
+    let answer = setup.success("/en/whocolor/v1.0.0-beta/Red_fox/").await;
+    assert_eq!(answer["tokens"][2][2], 100_003);
+    assert_eq!(setup.get("/en/api/v1.0.0-beta/rev_content/Reynard/").await.0, 400);
+    setup.app.finish().await;
+    assert!(stored(1).exists(), "without the hidden text");
+}
+
+#[tokio::test]
+async fn what_is_hidden_during_the_analysis_is_not_kept() {
+    let mut wiki = Wiki::default();
+    wiki.delay.0 = Duration::from_millis(300);
+    wiki.add(page(1, 0, "Red fox", FOX));
+    wiki.add(page(2, 0, "List", list(450)));
+    let (streams, url) = Streams::serve().await;
+    let setup = Setup::with(wiki, |config| config.events_url = url).await;
+    let is_there = |path: &str| setup.config.storage.join(path).exists();
+    streams.places(VISIBILITY, 1).await;
+    streams.send(VISIBILITY, "1", &json!({}));
+    eventually(|| is_there(&format!("{VISIBILITY}.json")).then_some(())).await;
+
+    // When the texts are on their way, one of them is hidden. Returns the number
+    // of requests for texts until then.
+    let hide = async |id: u64| {
+        let texts = eventually(|| Some(setup.requests().1).filter(|&texts| texts > 0)).await;
+        streams.send(VISIBILITY, "2", &hidden("en.wikipedia.org", id, "text"));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        texts
+    };
+    let path = "/en/api/v1.0.0-beta/rev_content/Red_fox/";
+    tokio::join!(setup.success(path), hide(1));
+    setup.app.finish().await;
+    assert!(!is_there("en/0/1.wwp"));
+    setup.success(path).await;
+    assert_eq!(setup.requests(), (1, 1, 0), "nothing was kept");
+
+    // Somebody who asks after that does not get the same answer as those who
+    // have asked before, even if we are not done with that one yet.
+    let path = "/en/api/v1.0.0-beta/rev_content/List/";
+    let second = async {
+        let texts = hide(2).await;
+        setup.success(path).await;
+        texts
+    };
+    let (_, texts) = tokio::join!(setup.success(path), second);
+    assert_eq!(texts + setup.requests().1, 2 * 9, "450 texts, 50 at a time, twice");
+    setup.success(path).await;
+    assert_eq!(setup.requests(), (0, 0, 0), "the second one is kept");
+    setup.app.finish().await;
+    assert!(is_there("en/0/1.wwp") && is_there("en/0/2.wwp"));
+}
+
+#[tokio::test]
+async fn nothing_is_missed_after_a_break() {
+    let wiki = Wiki::default();
+    wiki.add(page(1, 0, "Red fox", FOX));
+    let (streams, url) = Streams::serve().await;
+    let mut setup = Setup::with(wiki, |config| config.events_url = url).await;
+    let path = "/en/api/v1.0.0-beta/rev_content/Red_fox/";
+    let files = [VISIBILITY, DELETE].map(|stream| setup.config.storage.join(format!("{stream}.json")));
+    let read = |i: usize| serde_json::from_slice::<Value>(&std::fs::read(&files[i]).ok()?).ok();
+    // Both streams get an event, which is written down along with the place.
+    let send = async |id: &str| {
+        for (i, stream) in [VISIBILITY, DELETE].into_iter().enumerate() {
+            streams.send(stream, id, &json!({}));
+            eventually(|| read(i).filter(|place| place["id"] == id)).await;
+        }
+    };
+
+    let mut places = vec![None];
+    for id in ["[{\"topic\":\"a\",\"partition\":0,\"timestamp\":1}]", "2", "3"] {
+        assert_eq!(streams.places(VISIBILITY, places.len()).await, places);
+        assert_eq!(streams.places(DELETE, places.len()).await, places);
+        send(id).await;
+        setup.success(path).await;
+        // The file is good for as long as we do not miss anything.
+        assert_eq!(setup.requests().1, usize::from(places.len() == 1));
+        setup.restart().await;
+        places.push(Some(id.to_owned()));
+    }
+
+    // But not if nobody listened for a week, or if the server does not know the
+    // place any more. In that case, we ask again without it.
+    assert_eq!(streams.places(VISIBILITY, places.len()).await, places);
+    send("4").await;
+    let week = 7 * 86_400_000;
+    let seen = read(0).unwrap()["seen"].as_u64().unwrap();
+    for (key, value) in [("seen", json!(seen - week)), ("id", json!("long ago"))] {
+        let mut place = read(0).unwrap();
+        place[key] = value;
+        std::fs::write(&files[0], place.to_string()).unwrap();
+        setup.restart().await;
+        places.extend((key == "id").then(|| Some("long ago".to_owned())));
+        places.push(None);
+        assert_eq!(streams.places(VISIBILITY, places.len()).await, places);
+        send("5").await;
+        setup.success(path).await;
+        assert_eq!(setup.requests().1, 1);
+        setup.app.finish().await;
+    }
 }
 
 #[tokio::test]

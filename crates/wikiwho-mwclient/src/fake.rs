@@ -173,20 +173,22 @@ impl Wiki {
         answer
     }
 
-    fn parse(&self, p: &Parameters) -> Option<Value> {
+    /// The error is a code.
+    fn parse(&self, p: &Parameters) -> Result<Value, &'static str> {
         let number = |name: &str| p.get(name)?.parse::<u64>().ok();
         let page = match (p.get("page"), number("pageid"), number("oldid")) {
-            (Some(title), ..) => self.by_title(title, p.contains_key("redirects")),
-            (_, Some(id), _) => self.by_id(id),
-            (_, _, id) => self.by_revision(id?),
+            (Some(title), ..) => self.by_title(title, p.contains_key("redirects")).ok_or("missingtitle"),
+            (_, Some(id), _) => self.by_id(id).ok_or("nosuchpageid"),
+            (_, _, id) => id.and_then(|id| self.by_revision(id)).ok_or("nosuchrevid"),
         }?;
         let mut revisions = page.revisions.iter().rev();
         let revision = match number("oldid") {
             Some(id) => revisions.find(|r| r.id == id),
             None => revisions.next(),
-        }?;
-        let html = (self.render)(revision.text.as_ref()?);
-        Some(json!({"parse": {"title": page.title, "pageid": page.id, "revid": revision.id, "text": html}}))
+        };
+        let revision = revision.ok_or("nosuchrevid")?;
+        let html = (self.render)(revision.text.as_ref().ok_or("permissiondenied")?);
+        Ok(json!({"parse": {"title": page.title, "pageid": page.id, "revid": revision.id, "text": html}}))
     }
 }
 
@@ -201,24 +203,28 @@ impl Revision {
             };
             out["slots"] = json!({ "main": slot });
         }
-        if !properties.contains("timestamp") {
-            return out;
-        }
-        out["minor"] = json!(self.minor);
-        out["timestamp"] = json!(time::format(self.timestamp));
-        out["size"] = json!(self.text.as_ref().map_or(0, String::len));
-        out["comment"] = json!(self.comment);
-        match &self.user {
-            Some((id, name)) => (out["userid"], out["user"]) = (json!(id), json!(name)),
-            None => out["userhidden"] = json!(true),
-        }
-        match &self.text {
-            Some(text) => {
-                // Any fingerprint will do.
-                let hash = text.bytes().fold(7u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
-                out["sha1"] = json!(format!("{hash:040x}"));
+        if properties.contains("sha1") {
+            match &self.text {
+                Some(text) => {
+                    // Any fingerprint will do.
+                    let hash =
+                        text.bytes().fold(7u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+                    out["sha1"] = json!(format!("{hash:040x}"));
+                }
+                None => out["sha1hidden"] = json!(true),
             }
-            None => out["sha1hidden"] = json!(true),
+        }
+        if properties.contains("user") {
+            match &self.user {
+                Some((id, name)) => (out["userid"], out["user"]) = (json!(id), json!(name)),
+                None => out["userhidden"] = json!(true),
+            }
+        }
+        if properties.contains("timestamp") {
+            out["minor"] = json!(self.minor);
+            out["timestamp"] = json!(time::format(self.timestamp));
+            out["size"] = json!(self.text.as_ref().map_or(0, String::len));
+            out["comment"] = json!(self.comment);
         }
         out
     }
@@ -234,10 +240,10 @@ async fn answer(State(wiki): State<Arc<Wiki>>, Form(parameters): Form<Parameters
     if parameters.get("action").is_some_and(|action| action == "parse") {
         tokio::time::sleep(wiki.delay.1).await;
         return match wiki.parse(&parameters) {
-            Some(answer) => Json(answer).into_response(),
-            None => {
-                let error = json!({"warnings": {}, "error": {"code": "missingtitle", "info": "No page."}});
-                ([("mediawiki-api-error", "missingtitle")], Json(error)).into_response()
+            Ok(answer) => Json(answer).into_response(),
+            Err(code) => {
+                let error = json!({"warnings": {}, "error": {"code": code, "info": "Not possible."}});
+                ([("mediawiki-api-error", code)], Json(error)).into_response()
             }
         };
     }

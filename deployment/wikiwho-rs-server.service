@@ -26,6 +26,7 @@ Environment="WIKIWHO_USER_AGENT=wikiwho-rs (https://github.com/WikiEducationFoun
 Environment=RUST_LOG=info
 # The others, with their defaults (see crates/wikiwho-server/src/config.rs):
 #Environment=WIKIWHO_API_URL=https://{lang}.wikipedia.org/w/api.php
+#Environment=WIKIWHO_EVENTS_URL=https://stream.wikimedia.org/v2/stream/
 #Environment=WIKIWHO_MEMORY_MB=256
 #Environment=WIKIWHO_TEXT_REQUESTS=4
 #Environment=WIKIWHO_COLOR_PATIENCE=25

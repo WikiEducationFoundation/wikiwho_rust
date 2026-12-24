@@ -8,7 +8,7 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
-use wikiwho_server::{App, Config, router};
+use wikiwho_server::{App, Config, router, watch};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -23,6 +23,7 @@ async fn main() -> Result<()> {
     info!("listening on {}, keeping pages in {}", config.bind, config.storage.display());
     let listener = TcpListener::bind(&config.bind).await.with_context(|| config.bind.clone())?;
     let app = App::new(config)?;
+    tokio::spawn(watch(app.clone()));
     axum::serve(listener, router(app.clone())).with_graceful_shutdown(stop()?).await?;
     if tokio::time::timeout(Duration::from_secs(30), app.finish()).await.is_err() {
         warn!("not everything was written to disk");

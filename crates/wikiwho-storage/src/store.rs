@@ -1,7 +1,9 @@
 //! A directory of pages.
 
-use std::io::Write;
+use std::fs::File;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use wikiwho_attribute::Page;
 
@@ -40,14 +42,31 @@ impl Store {
         self.root.join(wiki).join(shard).join(format!("{page_id}.wwp"))
     }
 
-    pub fn load(&self, wiki: &str, page_id: u64) -> Result<Option<Page>, Error> {
+    /// A page, and when it was stored.
+    pub fn load(&self, wiki: &str, page_id: u64) -> Result<Option<(Page, SystemTime)>, Error> {
         let path = self.path(wiki, page_id);
-        match std::fs::read(&path) {
-            Ok(bytes) => match decode(&bytes) {
-                Ok(page) => Ok(Some(page)),
+        let read = || -> std::io::Result<_> {
+            let mut file = File::open(&path)?;
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok((bytes, file.metadata()?.modified()?))
+        };
+        match read() {
+            Ok((bytes, time)) => match decode(&bytes) {
+                Ok(page) => Ok(Some((page, time))),
                 Err(error) => Err(Error::Corrupt { path, error }),
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(Error::Io { path, error }),
+        }
+    }
+
+    /// Returns whether there was anything to remove.
+    pub fn remove(&self, wiki: &str, page_id: u64) -> Result<bool, Error> {
+        let path = self.path(wiki, page_id);
+        match std::fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
             Err(error) => Err(Error::Io { path, error }),
         }
     }
@@ -78,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn save_replace_load() {
+    fn save_replace_load_remove() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::new(directory.path());
         assert!(store.load("en", 12345).unwrap().is_none());
@@ -87,7 +106,9 @@ mod tests {
         for text in ["one", "one two"] {
             analyzer.push(NewRevision { text: text.to_owned(), ..Default::default() });
             store.save("en", 12345, analyzer.page()).unwrap();
-            assert_eq!(store.load("en", 12345).unwrap().as_ref(), Some(analyzer.page()));
+            let (page, time) = store.load("en", 12345).unwrap().unwrap();
+            assert_eq!(&page, analyzer.page());
+            assert!(time.elapsed().unwrap().as_secs() < 60);
         }
         assert!(store.load("de", 12345).unwrap().is_none());
         let shard = directory.path().join("en/12");
@@ -95,5 +116,8 @@ mod tests {
 
         std::fs::write(shard.join("12345.wwp"), "").unwrap();
         assert!(matches!(store.load("en", 12345), Err(Error::Corrupt { .. })));
+        assert!(store.remove("en", 12345).unwrap());
+        assert!(!store.remove("en", 12345).unwrap());
+        assert!(store.load("en", 12345).unwrap().is_none());
     }
 }

@@ -7,10 +7,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime};
 
 use futures_util::StreamExt;
 use tokio::sync::{Semaphore, watch};
-use tokio::task::{JoinError, spawn_blocking};
+use tokio::task::{JoinError, JoinSet, spawn_blocking};
 use tracing::{info, warn};
 use wikiwho_attribute::{Analyzer, Editor, Lists, NewRevision, Page};
 use wikiwho_mwclient::{Client, Listing, Order, PageInfo, RevisionInfo};
@@ -25,6 +26,9 @@ const JOBS: usize = 32;
 const MOST_JOBS: usize = 1000;
 /// `window=full` is refused for pages with more revisions than this.
 pub const LONGEST: usize = 10_000;
+/// Give up if there are more tokens in the history of a page. No article comes
+/// close to this, but somebody could try.
+const MOST_TOKENS: usize = 30_000_000;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
@@ -34,6 +38,8 @@ pub enum Error {
     NoRevision(u64),
     #[error("the page has more than {LONGEST} revisions")]
     TooLong,
+    #[error("the page has more than {MOST_TOKENS} tokens")]
+    TooLarge,
     #[error("there are too many jobs")]
     Busy,
     #[error(transparent)]
@@ -67,6 +73,8 @@ pub struct Found {
     pub info: PageInfo,
     /// The latest revisions, newest first, if we got them along the way.
     pub recent: Listing,
+    /// When we asked for this.
+    pub since: SystemTime,
 }
 
 impl Found {
@@ -103,11 +111,13 @@ pub struct Analysis {
     /// Does this begin with the first revision of the page? If not, the text of
     /// the first revision that we have is by unknown editors.
     pub complete: bool,
+    /// All of this was public then.
+    pub since: SystemTime,
 }
 
 impl Analysis {
-    fn stored(page: Page) -> Option<Self> {
-        Some(Self { latest: page.revisions.last()?.rev_id, page, complete: true })
+    fn stored((page, since): (Page, SystemTime)) -> Option<Self> {
+        Some(Self { latest: page.revisions.last()?.rev_id, page, complete: true, since })
     }
 
     pub fn index_of(&self, rev_id: u64) -> Option<usize> {
@@ -140,6 +150,12 @@ pub struct Pages {
     limit: Semaphore,
     /// Files are written one after the other.
     writing: tokio::sync::Mutex<()>,
+    saves: Mutex<JoinSet<()>>,
+    /// Pages of which a part was hidden, and when we were told. This matters only
+    /// for what is still being worked on.
+    withdrawn: Cache<(String, u64), SystemTime>,
+    /// Before this, something could have been hidden without us knowing.
+    trusted: Mutex<SystemTime>,
 }
 
 impl Pages {
@@ -151,6 +167,9 @@ impl Pages {
             jobs: Mutex::default(),
             limit: Semaphore::new(JOBS),
             writing: Default::default(),
+            saves: Mutex::default(),
+            withdrawn: Cache::new(10_000),
+            trusted: Mutex::new(SystemTime::UNIX_EPOCH),
         }
     }
 
@@ -191,7 +210,58 @@ impl Pages {
 
     /// Wait until everything is on disk.
     pub async fn finish(&self) {
-        let _all = self.writing.lock().await;
+        let mut saves = std::mem::take(&mut *lock(&self.saves));
+        while saves.join_next().await.is_some() {}
+    }
+
+    /// Something about this page is not public any more. Whoever asks for it next
+    /// causes a new analysis. Returns whether there was a file.
+    pub async fn forget(self: &Arc<Self>, wiki: &str, page_id: u64) -> bool {
+        let is_other = |key: &Key| key.page_id != page_id || key.wiki != wiki;
+        let guard = self.writing.lock().await;
+        self.withdrawn.insert((wiki.to_owned(), page_id), SystemTime::now(), 1);
+        let (this, code) = (self.clone(), wiki.to_owned());
+        let removed = spawn_blocking(move || this.store.remove(&code, page_id)).await;
+        drop(guard);
+        // Nobody else should wait for the outcome of running jobs.
+        lock(&self.jobs).retain(|key, _| is_other(key));
+        self.memory.retain(|key, _| is_other(key));
+        match removed {
+            Ok(Ok(removed)) => removed,
+            Ok(Err(error)) => {
+                warn!("cannot remove {error}");
+                false
+            }
+            Err(error) => {
+                warn!("cannot remove page {page_id}: {error}");
+                false
+            }
+        }
+    }
+
+    /// Nobody told us what was hidden before this time.
+    pub fn distrust(&self, before: SystemTime) {
+        {
+            let mut trusted = lock(&self.trusted);
+            *trusted = before.max(*trusted);
+        }
+        self.memory.retain(|_, analysis| analysis.since >= before);
+    }
+
+    /// Is what was public then still public, as far as we know?
+    ///
+    /// To keep something, first put it where [`Self::forget`] looks, and then ask
+    /// this. In any other order it could slip through.
+    pub fn is_public(&self, wiki: &str, page_id: u64, since: SystemTime) -> bool {
+        let withdrawn = self.withdrawn.get(&(wiki.to_owned(), page_id));
+        since >= *lock(&self.trusted) && withdrawn.is_none_or(|time| since > time)
+    }
+
+    fn keep(&self, key: &Key, analysis: &Arc<Analysis>) {
+        self.memory.insert(key.clone(), analysis.clone(), analysis.size());
+        if !self.is_public(&key.wiki, key.page_id, analysis.since) {
+            self.memory.remove(key);
+        }
     }
 
     /// The running job for a page, or else a new one, and whether it is new.
@@ -212,14 +282,20 @@ impl Pages {
         let (sender, receiver) = watch::channel(None);
         jobs.insert(key.clone(), receiver.clone());
         let work = self.clone().update(wiki.clone(), key.clone(), found.clone(), wanted);
-        let (this, key) = (self.clone(), key.clone());
+        let (this, key, job) = (self.clone(), key.clone(), receiver.clone());
         tokio::spawn(async move {
             // In a task of its own, so that we also get here if it panics.
             let outcome = tokio::spawn(work).await.unwrap_or_else(|error| Err(error.into()));
             if let Err(error) = &outcome {
                 warn!("{} {} {:?}: {error}", key.wiki, key.page_id, key.scope);
             }
-            lock(&this.jobs).remove(&key);
+            {
+                let mut jobs = lock(&this.jobs);
+                // It could be another one, if the page was forgotten.
+                if jobs.get(&key).is_some_and(|other| other.same_channel(&job)) {
+                    jobs.remove(&key);
+                }
+            }
             sender.send_replace(Some(outcome));
         });
         Ok((receiver, true))
@@ -232,27 +308,29 @@ impl Pages {
             known => known,
         };
         if let Some(known) = known.as_ref().filter(|known| known.covers(wanted)) {
-            self.memory.insert(key, known.clone(), known.size());
+            self.keep(&key, known);
             return Ok(known.clone());
         }
 
-        let start = std::time::Instant::now();
+        let (start, since) = (Instant::now(), found.since);
         let plan = Plan::new(&wiki.client, &key, found, known).await?;
+        let since = plan.known.as_ref().map_or(since, |known| since.min(known.since));
         let mut batches = pin!(supply(wiki, key.page_id, plan.listed, plan.rest));
         let mut work = spawn_blocking(move || Work::new(plan.known.as_deref(), plan.complete)).await?;
         let mut failure = None;
         while let Some(batch) = batches.next().await {
             match batch {
+                Ok(_) if work.analyzer.page().tokens.len() > MOST_TOKENS => failure = Some(Error::TooLarge),
                 Ok(batch) => work = spawn_blocking(move || work.add(batch)).await?,
-                Err(error) => {
-                    failure = Some(error);
-                    break;
-                }
+                Err(error) => failure = Some(error),
+            }
+            if failure.is_some() {
+                break;
             }
         }
         // Even if we could not get everything, the next job can go on from here.
         let added = work.added;
-        let analysis = Arc::new(work.done());
+        let analysis = Arc::new(work.done(since));
         if added > 0 {
             info!(
                 "{} {} {:?}: analysed {added} revisions in {:?}",
@@ -261,7 +339,7 @@ impl Pages {
                 key.scope,
                 start.elapsed()
             );
-            self.memory.insert(key.clone(), analysis.clone(), analysis.size());
+            self.keep(&key, &analysis);
             if key.scope == Scope::Stored {
                 self.save(key, analysis.clone());
             }
@@ -275,7 +353,10 @@ impl Pages {
     async fn load(self: &Arc<Self>, key: &Key) -> Option<Arc<Analysis>> {
         let (this, wiki, page_id) = (self.clone(), key.wiki.clone(), key.page_id);
         match spawn_blocking(move || this.store.load(&wiki, page_id)).await {
-            Ok(Ok(page)) => page.and_then(Analysis::stored).map(Arc::new),
+            Ok(Ok(page)) => {
+                let analysis = page.and_then(Analysis::stored);
+                analysis.filter(|a| self.is_public(&key.wiki, page_id, a.since)).map(Arc::new)
+            }
             // Then we need to start from scratch.
             Ok(Err(error)) => {
                 warn!("cannot read {error}");
@@ -290,10 +371,15 @@ impl Pages {
 
     fn save(self: &Arc<Self>, key: Key, analysis: Arc<Analysis>) {
         let this = self.clone();
-        tokio::spawn(async move {
+        let mut saves = lock(&self.saves);
+        while saves.try_join_next().is_some() {}
+        saves.spawn(async move {
             let _guard = this.writing.lock().await;
             // It may have grown while we were waiting.
             let analysis = this.memory.get(&key).unwrap_or(analysis);
+            if !this.is_public(&key.wiki, key.page_id, analysis.since) {
+                return;
+            }
             let that = this.clone();
             match spawn_blocking(move || that.store.save(&key.wiki, key.page_id, &analysis.page)).await {
                 Ok(Ok(_)) => {}
@@ -437,7 +523,7 @@ impl Work {
         self
     }
 
-    fn done(self) -> Analysis {
-        Analysis { page: self.analyzer.into_page(), latest: self.latest, complete: self.complete }
+    fn done(self, since: SystemTime) -> Analysis {
+        Analysis { page: self.analyzer.into_page(), latest: self.latest, complete: self.complete, since }
     }
 }

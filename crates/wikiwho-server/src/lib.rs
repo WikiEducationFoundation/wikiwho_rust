@@ -13,7 +13,9 @@ mod http;
 mod pages;
 mod question;
 mod supply;
+mod watch;
 
 pub use app::App;
 pub use config::Config;
 pub use http::router;
+pub use watch::watch;

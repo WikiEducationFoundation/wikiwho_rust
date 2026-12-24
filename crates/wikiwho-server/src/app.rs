@@ -2,13 +2,15 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::body::Bytes;
 use axum::http::StatusCode;
+use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::timeout;
+use tracing::info;
 use wikiwho_mwclient::{Client, MAX_REVISIONS, PageRef};
 use wikiwho_storage::Store;
 
@@ -31,13 +33,23 @@ const FRESH_LATEST: Duration = Duration::from_secs(10);
 
 pub struct App {
     pub config: Config,
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     wikis: Cache<String, Arc<Wiki>>,
     pages: Arc<Pages>,
     /// What people asked about before.
     known: Cache<(String, PageRef), ()>,
-    /// Successful answers, compressed, and when they were made.
-    answers: Cache<Question, (Instant, Bytes)>,
+    /// Successful answers.
+    answers: Cache<Question, Answer>,
+}
+
+#[derive(Clone)]
+struct Answer {
+    /// Compressed JSON.
+    body: Bytes,
+    made: Instant,
+    page_id: u64,
+    /// All of this was public then.
+    since: SystemTime,
 }
 
 pub struct Reply {
@@ -64,6 +76,12 @@ struct Subject {
 }
 
 impl Subject {
+    fn into_answer(self, make: impl FnOnce(&Self) -> Vec<u8>) -> Answer {
+        let body = compress(&make(&self));
+        let since = self.found.since.min(self.analysis.since);
+        Answer { body, made: Instant::now(), page_id: self.found.info.id, since }
+    }
+
     /// The index of the revision, or `None` if it was rejected as vandalism.
     fn index(&self) -> Result<Option<usize>, Error> {
         let index = self.analysis.index_of(self.rev_id).ok_or(Error::NoRevision(self.rev_id))?;
@@ -77,6 +95,8 @@ impl App {
             .user_agent(&config.user_agent)
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(90))
+            // Some wikis have other names, too. We want to use only one.
+            .redirect(Policy::none())
             .build()?;
         Ok(Arc::new(Self {
             http,
@@ -95,8 +115,8 @@ impl App {
 
     pub async fn answer(&self, question: &Question) -> Reply {
         let limit = if question.rev_id.is_some() { FRESH } else { FRESH_LATEST };
-        if let Some((_, body)) = self.answers.get(question).filter(|(time, _)| time.elapsed() < limit) {
-            return Reply { status: StatusCode::OK, body, repeated: true };
+        if let Some(answer) = self.answers.get(question).filter(|answer| answer.made.elapsed() < limit) {
+            return Reply { status: StatusCode::OK, body: answer.body, repeated: true };
         }
         let result = match (question.kind, &question.page) {
             (Kind::RevContent(properties), _) => self.rev_content(question, properties).await,
@@ -107,10 +127,28 @@ impl App {
     }
 
     /// Send this, now and if somebody asks again.
-    fn success(&self, question: &Question, body: Bytes) -> Reply {
+    fn success(&self, question: &Question, answer: Answer) -> Reply {
+        let Answer { body, page_id, since, .. } = answer.clone();
         // In addition to the text, there is some overhead.
-        self.answers.insert(question.clone(), (Instant::now(), body.clone()), body.len() + 500);
+        self.answers.insert(question.clone(), answer, body.len() + 500);
+        if !self.pages.is_public(&question.wiki, page_id, since) {
+            self.answers.remove(question);
+        }
         Reply { status: StatusCode::OK, body, repeated: false }
+    }
+
+    /// Something about this page is not public any more.
+    pub(crate) async fn forget(&self, wiki: &str, page_id: u64) {
+        if self.pages.forget(wiki, page_id).await {
+            info!("{wiki} {page_id}: forgotten");
+        }
+        self.answers.retain(|question, answer| answer.page_id != page_id || question.wiki != wiki);
+    }
+
+    /// Nobody told us what was hidden before this time.
+    pub(crate) fn distrust(&self, before: SystemTime) {
+        self.pages.distrust(before);
+        self.answers.retain(|_, answer| answer.since >= before);
     }
 
     async fn rev_content(&self, question: &Question, properties: Properties) -> Result<Reply, Error> {
@@ -126,11 +164,12 @@ impl App {
         };
         let subject = subject?;
         let index = subject.index()?.ok_or(Error::NoRevision(subject.rev_id))?;
-        let body = spawn_blocking(move || {
-            let Subject { found, scope, analysis, .. } = &subject;
-            compress(&answers::rev_content(&found.info, analysis, *scope, index, properties))
+        let answer = spawn_blocking(move || {
+            subject.into_answer(|Subject { found, scope, analysis, .. }| {
+                answers::rev_content(&found.info, analysis, *scope, index, properties)
+            })
         });
-        Ok(self.success(question, body.await?))
+        Ok(self.success(question, answer.await?))
     }
 
     async fn whocolor(&self, question: &Question, title: &str) -> Result<Reply, Error> {
@@ -160,16 +199,17 @@ impl App {
             }
             let Some(index) = subject.index()? else { return Ok(None) };
             let title = title.to_owned();
-            let body = spawn_blocking(move || {
-                let Subject { found, scope, analysis, .. } = &subject;
-                compress(&answers::whocolor(&found.info, analysis, *scope, index, &rendered.html, &title))
+            let answer = spawn_blocking(move || {
+                subject.into_answer(|Subject { found, scope, analysis, .. }| {
+                    answers::whocolor(&found.info, analysis, *scope, index, &rendered.html, &title)
+                })
             });
-            Ok(Some(body.await?))
+            Ok(Some(answer.await?))
         };
         let result = timeout(self.config.color_patience, work).await;
         let rev_id = Some(rev_id.load(Relaxed)).filter(|&id| id != 0);
         let info = match result {
-            Ok(Ok(Some(body))) => return Ok(self.success(question, body)),
+            Ok(Ok(Some(answer))) => return Ok(self.success(question, answer)),
             Ok(Ok(None)) => {
                 let rev_id = rev_id.unwrap_or(0);
                 format!("Requested revision ({rev_id}) is detected as vandalism by WikiWho.")
@@ -213,22 +253,25 @@ impl App {
     /// is all we need to know before fetching texts.
     async fn find(&self, client: &Client, question: &Question) -> Result<Found, Error> {
         let page = &question.page;
+        let since = SystemTime::now();
         let mut found = None;
         if !matches!(page, PageRef::Revision(_)) {
             let known = self.known.get(&(question.wiki.clone(), page.clone())).is_some();
             let looked_up = client.look_up(page, if known { RECENT } else { MAX_REVISIONS }).await?;
-            found = looked_up.map(|(info, recent)| Found { info, recent });
+            found = looked_up.map(|(info, recent)| Found { info, recent, since });
         }
         let Some(rev_id) = question.rev_id else { return found.ok_or(Error::NoPage) };
         // The revision tells which page is meant. It can be an old one of the
         // page with this title, or the page can have a new title.
         if let Some(found) = found.take_if(|found| found.lists(rev_id)) {
-            return Ok(found);
+            // We may know the text from before.
+            let is_hidden = found.recent.revisions.iter().any(|r| r.id == rev_id && r.hidden);
+            return if is_hidden { Err(Error::NoRevision(rev_id)) } else { Ok(found) };
         }
         let Some((info, recent)) = client.look_up(&PageRef::Revision(rev_id), 0).await? else {
             return Err(Error::NoRevision(rev_id));
         };
-        Ok(found.filter(|found| found.info == info).unwrap_or(Found { info, recent }))
+        Ok(found.filter(|found| found.info == info).unwrap_or(Found { info, recent, since }))
     }
 
     fn scope(&self, question: &Question, wiki: &Wiki, found: &Found, rev_id: u64) -> Scope {
@@ -274,6 +317,9 @@ fn refusal(question: &Question, error: &Error) -> Reply {
             StatusCode::BAD_REQUEST,
             format!("The article ({page}) has more than {LONGEST} revisions. Please choose a window."),
         ),
+        Error::TooLarge => {
+            (StatusCode::BAD_REQUEST, format!("The history of the article ({page}) is too large."))
+        }
         Error::MediaWiki(error) => {
             let message = match &**error {
                 wikiwho_mwclient::Error::Status(StatusCode::TOO_MANY_REQUESTS) => {

@@ -45,7 +45,7 @@ async fn wiki() -> (Arc<Wiki>, Client) {
 async fn pages_are_found_in_every_way() {
     let (_wiki, client) = wiki().await;
     let expected = PageInfo { id: 5, namespace: 2, title: "User:A/sandbox".to_owned(), latest: 1299 };
-    for page in [title("User:A/sandbox"), title("Old_name"), PageRef::Id(5), PageRef::Revision(107)] {
+    for page in [title("User:A/sandbox"), title("Old_name"), PageRef::Id(5), PageRef::Revision(106)] {
         let (info, listing) = client.look_up(&page, 3).await.unwrap().unwrap();
         assert_eq!(info, expected);
         if !matches!(page, PageRef::Revision(_)) {
@@ -54,7 +54,8 @@ async fn pages_are_found_in_every_way() {
             assert!(listing.next.is_some());
         }
     }
-    for page in [title("Nothing"), title(""), title("A|B"), PageRef::Id(9), PageRef::Revision(1)] {
+    let hidden = PageRef::Revision(107);
+    for page in [title("Nothing"), title(""), title("A|B"), PageRef::Id(9), PageRef::Revision(1), hidden] {
         assert_eq!(client.look_up(&page, 3).await.unwrap().map(|p| p.0), None);
         assert!(client.render(&page).await.unwrap().is_none());
     }

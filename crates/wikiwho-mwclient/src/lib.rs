@@ -132,7 +132,8 @@ impl Client {
     }
 
     /// Find a page, along with up to `recent` of its latest revisions (newest
-    /// first). There are none if the page was given by a revision.
+    /// first). If it is given by a revision, there are none, and the text of that
+    /// revision must be public.
     pub async fn look_up(&self, page: &PageRef, recent: usize) -> Result<Option<(PageInfo, Listing)>> {
         if !page.is_possible() {
             return Ok(None);
@@ -148,15 +149,19 @@ impl Client {
             }
             PageRef::Revision(rev_id) => {
                 id = rev_id.to_string();
-                query = vec![("prop", "info"), ("revids", &id)];
+                query = vec![("prop", "info|revisions"), ("rvprop", "ids|sha1"), ("revids", &id)];
             }
         }
         let answer = self.query(&query, Patience::Little).await?;
         let next = answer.next();
-        let Some(page) = answer.query.pages.into_iter().next() else { return Ok(None) };
-        let (Some(id), Some(latest)) = (page.pageid, page.lastrevid) else { return Ok(None) };
-        let info = PageInfo { id, namespace: page.ns, title: page.title, latest };
-        let revisions = page.revisions.iter().map(RawRevision::info).collect::<Result<_>>()?;
+        let Some(found) = answer.query.pages.into_iter().next() else { return Ok(None) };
+        let (Some(id), Some(latest)) = (found.pageid, found.lastrevid) else { return Ok(None) };
+        let info = PageInfo { id, namespace: found.ns, title: found.title, latest };
+        if let PageRef::Revision(_) = page {
+            let is_hidden = found.revisions.iter().any(|revision| revision.sha1hidden);
+            return Ok((!is_hidden).then(|| (info, Listing::default())));
+        }
+        let revisions = found.revisions.iter().map(RawRevision::info).collect::<Result<_>>()?;
         Ok(Some((info, Listing { revisions, next })))
     }
 
@@ -237,12 +242,7 @@ impl Client {
         };
         parameters.extend([("action", "parse"), ("prop", "text|revid"), ("disablelimitreport", "1")]);
         let answer = match self.request(&parameters, Patience::Little).await {
-            Err(Error::Api { code, .. })
-                if ["missingtitle", "invalidtitle", "nosuchrevid", "nosuchpageid", "pagecannotexist"]
-                    .contains(&code.as_str()) =>
-            {
-                return Ok(None);
-            }
+            Err(Error::Api { code, .. }) if NOT_THERE.contains(&code.as_str()) => return Ok(None),
             other => other?,
         };
         let parse: RawParse = serde_json::from_slice(&answer).map_err(nonsense)?;
@@ -295,6 +295,11 @@ impl Client {
 }
 
 const REVISION_INFO: &str = "ids|timestamp|user|userid|comment|flags|size|sha1";
+
+/// Errors that say that there is nothing to see. The last one is for revisions
+/// that are hidden.
+const NOT_THERE: [&str; 6] =
+    ["missingtitle", "invalidtitle", "nosuchrevid", "nosuchpageid", "pagecannotexist", "permissiondenied"];
 
 fn nonsense(error: serde_json::Error) -> Error {
     Error::Nonsense(error.to_string())

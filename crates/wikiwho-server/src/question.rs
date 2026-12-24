@@ -93,7 +93,7 @@ impl Question {
 }
 
 /// Is this fit for the name of a host and a directory?
-fn is_wiki(code: &str) -> bool {
+pub fn is_wiki(code: &str) -> bool {
     let is_part =
         |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
     (2..=20).contains(&code.len()) && code.split('-').all(is_part)
