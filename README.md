@@ -1,132 +1,154 @@
 # wikiwho_rust
 
-A planned rewrite of the [WikiWho](https://wikiwho-api.wmcloud.org/) service that
-backs four production consumers:
+Who wrote which word of a Wikipedia page? This server answers that. It is a replacement
+for the [WikiWho API](https://wikiwho-api.wmcloud.org/), with the same URLs and the same
+answers, but
 
-- [Wiki Education Dashboard](https://github.com/WikiEducationFoundation/WikiEduDashboard)
-  (`ArticleViewer` component — uses the `whocolor` and `rev_content` endpoints
-  for token-level authorship highlighting)
-- [Impact Visualizer](https://github.com/WikiEducationFoundation/impact-visualizer)
-  (uses `rev_content/rev_id/{rev_id}/` for token counts and authorship)
-- [Who Wrote That](https://www.mediawiki.org/wiki/Who_Wrote_That%3F) gadget
-  (uses the `whocolor` endpoint)
-- [XTools](https://xtools.wmcloud.org/) — its Authorship and Blame tools both
-  route through `AuthorshipRepository::getData()`, calling
-  `rev_content/{title}[/{rev_id}]/` with `o_rev_id={true|false}&editor=true`
-  (no `token_id` / `in` / `out`). Confirmed via the May 2026 consumer survey;
-  see commit history for details.
+- **fast:** It analyses 19 real articles 25 times faster than the original, and an
+  artificial page as large as Barack Obama 66 times faster. So it can do that while
+  somebody waits, and nothing has to be prepared.
+- **small:** It is a single program, and needs 81 bytes on disk per revision instead of
+  708. Only pages that somebody asks for take any space.
+- **for all pages:** It works for sandboxes, drafts and talk pages as well as articles.
 
-The current implementation lives in `../wikiwho_api` (Django 1.11 + Python
-2/3 hybrid + gzipped pickle files on disk + Celery + RabbitMQ + Memcached +
-Postgres + Wikimedia OAuth + 67 languages × pickle volume). It works, but it
-is expensive in CPU, RAM, disk, and human attention, and there is no longer
-anyone who knows the codebase deeply.
+It is made for the Authorship Highlighting of the
+[Wiki Education Dashboard](https://github.com/WikiEducationFoundation/WikiEduDashboard),
+and serves the other users of the API, too: the
+[Impact Visualizer](https://github.com/WikiEducationFoundation/impact-visualizer),
+[Who Wrote That](https://www.mediawiki.org/wiki/Who_Wrote_That%3F) and
+[XTools](https://xtools.wmcloud.org/).
 
-This directory contains the **plan** for a from-scratch rewrite. No code yet.
+## Try it
 
-## What's here
+```sh
+export WIKIWHO_USER_AGENT="my-test (https://example.org/how-to-reach-me)"
+cargo run --release --bin wikiwho-server
+```
 
-| File | Purpose |
+Then, in another terminal:
+
+```sh
+curl 'http://127.0.0.1:8088/en/api/v1.0.0-beta/rev_content/Jesse_Owens/?o_rev_id=true&editor=true'
+curl 'http://127.0.0.1:8088/en/whocolor/v1.0.0-beta/Wikipedia:Sandbox/0/'
+```
+
+[API.md](API.md) has all the details, and [DEPLOY.md](DEPLOY.md) says how to run it on
+Wikimedia Cloud.
+
+## Use it in the Dashboard
+
+There is one line to change, in
+`app/assets/javascripts/components/common/ArticleViewer/authorship/AuthorshipURLBuilder.js`:
+
+```js
+const WIKIWHO_DOMAIN = 'https://wikiwho-api.wmcloud.org';   // before
+const WIKIWHO_DOMAIN = 'https://wikiwho-rs.wmcloud.org';    // after, or wherever it runs
+```
+
+That is enough for pages in other namespaces as well: the Articles tab shows the viewer
+for all pages that a course tracks, and asks for them by their full title. This was
+tried with the Dashboard's real ArticleViewer in a browser.
+
+The list of languages in `wikiwhoLanguages.js` can be extended if you like. The server
+does not need to be told about new ones.
+
+## How fast and how small
+
+The original (at the version in [ALGORITHM.md](ALGORITHM.md) §1, with its C helper, on
+Python 3.13), the spike that was here before, and this version, on the same machine:
+
+| | Original | Spike | Now |
+|---|---:|---:|---:|
+| 19 articles, 4,189 revisions: time per revision | 2.54 ms | 1.63 ms | **0.10 ms** |
+| … bytes per revision | 708 | 551 | **81** |
+| Artificial page of 145 KB, 1,000 revisions: time per revision | 10.7 ms | | **0.16 ms** |
+| Artificial page of 147 KB, 3,000 revisions: time per revision | | 8.0 ms | **0.11 ms** |
+| … bytes in total | | 1,331 KB | **113 KB** |
+| … time to read it from disk | | 1,236 ms | **4 ms** |
+
+And these are complete answers for the Dashboard, in milliseconds, with a local
+imitation of Wikipedia that took 100 ms for each request:
+
+| Page | Revisions | Spike, first time | Now, first time | Spike, later | Now, later |
+|---|---:|---:|---:|---:|---:|
+| Yoshiminosato Station | 32 | 694 | **222** | 226 | **110** |
+| Adam Himebauch | 145 | 1,790 | **268** | 536 | **120** |
+| 2026 Canvas security incident | 381 | 4,580 | **420** | 820 | **145** |
+| Splatoon 3 | 1,073 | 17,637 | **1,411** | 4,346 | **229** |
+
+The first time, the client had to ask the spike again and again until the page was
+ready, up to 61 times. Now there is always one request. Later, nearly all of the time is
+spent waiting for Wikipedia. Our own part is 20 ms for the largest of these pages.
+
+**Pages with very long histories** are still slow the first time, because all of their
+texts have to be fetched from Wikipedia. In May 2026, that took about 10 minutes for
+articles with 20,000 revisions, and 15 to 30 for Barack Obama. It should be faster now
+that we fetch four blocks of texts at once, but it still takes minutes. Our own part is
+only 4 seconds, for an artificial page with 30,000 revisions of 147 KB. So it makes sense
+to ask for such pages once before anybody else does ([DEPLOY.md](DEPLOY.md)).
+
+## Is it correct?
+
+- **Attribution:** no difference to the original in 23,675 random page histories with
+  592,286 revisions, nor in the 4,189 revisions of 19 real articles.
+- **Answers:** no difference to what the original's own code sends, in 368 requests.
+- **Colors:** This part works differently (see below). In 31 pages of Wikimedia Commons,
+  many of them with complicated markup, 99.4 % of what the original marks is marked in
+  the same way, and half as much again is marked in addition. In the 19 real articles, it
+  is 99.98 %, but these were rendered without most of their templates.
+
+Not everything could be tried yet:
+
+- **The real Wikipedia.** It was not reachable where this was developed. Instead, there
+  was an imitation with real articles, and some requests to Wikimedia Commons, which runs
+  the same software.
+- **The production server.** It has analysed most pages with older versions of the
+  algorithm, which changed a lot in 2026, so there will be differences.
+  `scripts/compare_servers.py` shows how many.
+- **The announcements of hidden revisions** (see below). Only an imitation of the stream
+  was available.
+
+## What is different from the original
+
+- Pages are analysed when somebody asks for them. There is no preparation for a wiki, no
+  database and no queue, and no program that follows all edits.
+- To color a page, the original adds markup to the wikitext and lets MediaWiki render
+  that, which took more than 10 seconds for Photosynthesis. We take the HTML that
+  MediaWiki has at hand anyway, and look for the words of the wikitext in there. This
+  takes milliseconds, and never breaks the page. See [PLAN.md](PLAN.md) §4.6.
+- Pages in all namespaces work. Of those that are not articles, the 500 latest revisions
+  are analysed, unless the client wants more. They are not stored on disk
+  ([API.md](API.md) §9).
+- Like the original, we forget a page when it is deleted or when one of its revisions is
+  hidden. Unlike the original, we also learn about what happened while the server was
+  off.
+
+## Documents
+
+| File | |
 |------|---------|
-| [PLAN.md](PLAN.md)         | The main strategy doc — scope, language choice, architecture, migration, risks, first-week tasks. **Start here.** |
-| [ALGORITHM.md](ALGORITHM.md) | Specification of the WikiWho attribution algorithm with line-level references into the reference implementation. Parity with this spec is load-bearing. |
-| [API.md](API.md)           | Wire-format spec for the endpoints the four consumers actually call. Backward compatibility constraints. |
-| [STORAGE.md](STORAGE.md)   | Proposed on-disk format to replace the current Python pickles. |
+| [API.md](API.md) | URLs and answers |
+| [ALGORITHM.md](ALGORITHM.md) | How WikiWho finds out who wrote what, and how we compute the same thing faster |
+| [STORAGE.md](STORAGE.md) | What is on disk |
+| [DEPLOY.md](DEPLOY.md) | How to run it on Wikimedia Cloud |
+| [PLAN.md](PLAN.md) | Goals, architecture, migration, risks |
+| [notes/](notes/) | What was done when and why, and decisions that are needed |
 
-## Source-of-truth pointers
+## Code
 
-When the plan refers to "the reference implementation" it means files in
-`../wikiwho_api`. Key files to keep open while implementing:
+| Crate | |
+|------|---------|
+| `wikiwho-attribute` | The algorithm. No files, no network |
+| `wikiwho-storage` | The file format |
+| `wikiwho-mwclient` | What we ask MediaWiki |
+| `wikiwho-whocolor` | Finds the words of the wikitext in the HTML |
+| `wikiwho-server` | The server |
+| `wikiwho-parity` | Compares all of this with the original |
 
-- `../wikiwho_api/lib/WikiWho/WikiWho/wikiwho.py` — the core algorithm (one
-  ~700-line file; this is what we are reimplementing)
-- `../wikiwho_api/lib/WikiWho/WikiWho/utils.py` — tokenization, paragraph/
-  sentence splitting, hash function, vandalism helpers
-- `../wikiwho_api/lib/WikiWho/WikiWho/structures.py` — the Python data classes
-  (`Word`, `Sentence`, `Paragraph`, `Revision`); reveals what data the
-  algorithm carries
-- `../wikiwho_api/wikiwho/wikiwho_simple.py` — the thin subclass that adds
-  `get_revision_content`, `get_revision_min_content`, `get_all_content`,
-  `get_deleted_content`, `get_revision_ids`, `get_whocolor_data`. These are
-  the response builders that shape the wire format.
-- `../wikiwho_api/api/handler.py` — Wikipedia API client, rvcontinue paging,
-  Retry-After/429 handling, pickle loading, cache key locking
-- `../wikiwho_api/api/views.py`, `../wikiwho_api/api/urls.py` — endpoint
-  routing and parameter parsing
-- `../wikiwho_api/whocolor/handler.py`, `../wikiwho_api/whocolor/utils.py` —
-  the HTML annotation pipeline (Parsoid call → markup injection → HTML)
-- `../wikiwho_api/api/utils_pickles.py` — current storage layout, gzip
-  compression, file locking
-- `../wikiwho_api/api/events_stream.py`, `../wikiwho_api/api/utils_celery.py`,
-  `../wikiwho_api/api/tasks.py` — EventStreams ingestion path
-- `../wikiwho_api/wikiwho_api/settings_wmcloud.py` — production settings
-  (per-language pickle volumes, throttle rates, allowed hosts)
-- `../wikiwho_api/wikiwho_api/settings_base.py` — base settings, the full
-  list of supported languages (~67)
-- `../wikiwho_api/WIKIMEDIA_VPS_SETUP.md` — how the current service is
-  deployed on Wikimedia Cloud (Cinder volumes, systemd units, dump bootstrap
-  procedure)
+`cargo test --workspace` needs no network and takes less than a minute. The scripts for
+comparing with the original are described in [ALGORITHM.md](ALGORITHM.md) §9.
 
-## Downstream-consumer code
-
-- Dashboard URL builder: `../WikiEduDashboardTwo/app/assets/javascripts/components/common/ArticleViewer/utils/URLBuilder.js`
-- Dashboard API client: `../WikiEduDashboardTwo/app/assets/javascripts/components/common/ArticleViewer/utils/ArticleViewerAPI.js`
-- Impact Visualizer client: `../impact-visualizer/lib/wiki_who_api.rb`
-- Impact Visualizer callers: `../impact-visualizer/app/services/article_token_service.rb`, `.../timepoint_service.rb`
-
-Who Wrote That is not checked out locally; its repository is at
-[gerrit.wikimedia.org/r/wikipedia/gadgets/WhoWroteThat](https://gerrit.wikimedia.org/r/admin/repos/wikipedia/gadgets/WhoWroteThat).
-It is a Wikipedia gadget that fetches the `whocolor` endpoint and renders
-its `extended_html` and token data in-page.
-
-XTools is also not checked out locally; its repository is at
-[github.com/wikimedia/xtools](https://github.com/wikimedia/xtools). The
-only WikiWho call site in the whole codebase is `AuthorshipRepository::getData()`
-(`src/Repository/AuthorshipRepository.php`), which both the Authorship
-and Blame tools route through; both call only endpoint (2) or (3) from
-`API.md` (`rev_content/{title}[/{rev_id}]/`) with a strict subset of
-Dashboard's query params.
-
-## Status
-
-Active development. Two crates land so far:
-
-- **`wikiwho-attribute`** — algorithm port + wire-format response
-  builder. Full Differ-based cascade in place. **100 % full-history
-  parity vs the Python reference** on every captured fixture
-  (en/Photosynthesis, en/Israel-Hamas war, en/Adolf_Hitler, en/Paris,
-  en/Jesse_Owens, de/Berlin, ar/Cairo, simple/Wikipedia, zh/中国 —
-  collectively ~77 k revisions). `response::build_rev_content`
-  produces the API.md §1-6 JSON envelope from in-memory `Article`
-  state; validated structurally against `python_replay.json` fixtures.
-- **`wikiwho-mwclient`** — async MW Action API client (tokio + reqwest).
-  Revision-history fetcher with 429-Retry-After-honoring + 5xx
-  exponential backoff. `capture-history` binary is a drop-in
-  replacement for `scripts/capture_history.py` (round-trip-tested
-  on existing fixtures).
-
-Still to come (per [PLAN.md §9](PLAN.md)): `wikiwho-storage`,
-`wikiwho-server`, `wikiwho-ingest`.
-
-Supporting machinery: the `wikiwho-parity` binary (which has both
-`--full-history` and `--python-replay` ground-truth modes), five
-strategy docs (this README + PLAN/ALGORITHM/API/STORAGE), a
-[CLAUDE.md](CLAUDE.md) with the autonomy posture for Claude-driven
-iteration, `.claude/settings.json` with development-loop permissions,
-the parity-fixture capture scripts under `scripts/`, the fixtures
-themselves under `parity-fixtures/` (gitignored — regeneratable from
-production wikiwho-api), and `notes/` for session logs +
-decisions-needed queue.
-
-Next session should read [CLAUDE.md](CLAUDE.md) first, then the latest
-file under `notes/` for current parity numbers + next-step
-recommendation.
-
-## A note on language choice and the author's Rust experience
-
-The plan recommends Rust. The author of this plan (Sage) does not know
-Rust. PLAN.md §3 ("Language choice") discusses why Rust is recommended
-anyway, what the alternatives look like (Go, Python+Cython), and the
-specific characteristics of this workload that drive the recommendation. If
-a fresh look says Go is the right call, that's fine — the rest of the plan
-is largely language-independent.
+The original consists of [WikiWho](https://github.com/wikimedia/WikiWho), the algorithm;
+[WhoColor](https://github.com/wikimedia/WhoColor), which adds the colors; and the service,
+which was at [wikiwho_api](https://github.com/wikimedia/wikiwho_api) and has moved to
+Wikimedia's GitLab.

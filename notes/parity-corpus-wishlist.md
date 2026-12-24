@@ -1,112 +1,83 @@
 # Parity corpus wishlist
 
-Articles we want to add to the parity corpus, beyond what's already
-captured. This file is the work queue for a **parallel agent** running
-on its own — independent of the main development thread, which moves
-on storage / server / ingest while this queue grows the parity surface
-over time.
+Real pages whose complete histories are worth comparing with the reference. They
+complement the random histories and the 19 articles of the reference's own tests
+(ALGORITHM.md §9), because real people do things that nobody thinks of.
+
+This file is the work queue for a **parallel agent** running on its own, independent of
+the main development thread.
+
+> **Changed on 2026-12-24.** The scripts, the format of the captured histories and the
+> algorithm are different from those of May. So everything below, including what is
+> marked as `validated`, was checked with **another version** and is waiting to be done
+> again.
 
 ## How to claim and process an item
 
-1. Read this file. Pick the topmost row whose `status` is `pending`.
-   The list is rough-priority ordered; topmost is highest-value.
-2. Update that row's `status` to `claimed-<short-agent-tag>` so other
-   agents don't double-process. Commit that change first (1-line
-   commit, "claim X").
-3. Capture, replay, validate (see the playbook below).
-4. Update the row's `status` to `validated` (or `divergence` if parity
-   < 100 %) and commit.
-5. Loop to step 1.
+1. Pick the topmost row that nobody has claimed. The list is in rough order of priority.
+2. Change its `status` to `claimed-<short-agent-tag>` and commit that.
+3. Capture, analyse, compare (see below).
+4. Change the `status` to `validated 9f640ce`, with the commit of the reference that was
+   used, or to `divergence`, and commit.
 
-If parity-check returns < 100 %, **do not** mark the entry validated.
-File an entry in `notes/decisions-needed.md` with:
-- The fixture identifier
-- The exact parity numbers (str, o_rev_id, inbound, outbound, all-fields)
-- A few sample divergent tokens via
-  `parity-check --full-history --python-replay --show-field-mismatches 6 {lang}/{page_id}`
-- A recommendation (port bug? historical-state artifact? Myers-vs-Differ
-  fallout? something else?)
+If there is a difference, **do not** mark the entry as validated. Add an entry to
+`notes/decisions-needed.md` with the page, the version of the reference, and what
+`wikiwho-parity real` says. The main thread will pick that up.
 
-The main development thread will pick that up.
+## Playbook
 
-## Playbook (verbatim commands)
-
-Replace `{lang}`, `{page_id}`, `{rev_id}` from the row. Replace
-`<cap>` with the row's `max_revs` hint (or `100000` if blank).
+Once, get the reference and build the server's tools:
 
 ```bash
-# 1. Capture (if not already present)
-./target/release/capture-history --only {lang}/{page_id} --max-revs <cap>
-
-# 2. Generate fresh-Python ground truth
-python3 scripts/python_replay.py parity-fixtures/{lang}/{page_id}/{rev_id} \
-  > parity-fixtures/{lang}/{page_id}/{rev_id}/python_replay.json
-
-# 3. Validate parity (target: 100% all-fields)
-cargo run --release --bin parity-check -- {lang}/{page_id} \
-  --full-history --python-replay
-
-# 4. Validate vs production cache too (this catches historical-state drift
-#    in the prod cache — divergence here is NOT a port bug, just a
-#    reference-source disagreement)
-cargo run --release --bin parity-check -- {lang}/{page_id} --full-history
+git clone https://github.com/wikimedia/WikiWho ../WikiWho
+(cd ../WikiWho && git checkout 9f640ce && pip install setuptools && python3 setup.py build_ext --inplace)
+cargo build --release
 ```
 
-If both 100 %: update the row, commit. Suggested commit message:
+Then for each page, here fr/Paris:
 
+```bash
+mkdir -p parity-fixtures/fr
+# The history as MediaWiki returns it. Say who you are.
+scripts/capture_history.py --api https://fr.wikipedia.org/w/api.php --user-agent "NAME (CONTACT)" \
+    Paris parity-fixtures/fr/Paris.jsonl
+# What Python makes of it. Takes some milliseconds per revision.
+python3 scripts/reference_dump.py --wikiwho ../WikiWho parity-fixtures/fr/expected parity-fixtures/fr/Paris.jsonl
+# Is it the same?
+target/release/wikiwho-parity real parity-fixtures/fr/expected parity-fixtures/fr/Paris.jsonl
 ```
-Parity corpus: add {lang}/{page_id} {title}
 
-{revs} revs, all-fields 100% vs python_replay and vs prod-cache.
+To compare with production, use `scripts/compare_servers.py`. Differences are to be
+expected there, because production keeps what older versions of the algorithm found.
 
-Co-Authored-By: Claude Opus 4.7 (1M context) <noreply@anthropic.com>
+### Captures from May
+
+If there are still files `parity-fixtures/<lang>/<page_id>/<rev_id>/history.jsonl` from the
+spike, there is no need to fetch those histories again. This makes them readable:
+
+```bash
+python3 - parity-fixtures/en/2731583/1354738283/history.jsonl parity-fixtures/en/Adolf_Hitler.jsonl <<'END'
+import json, sys
+with open(sys.argv[1], encoding='utf-8') as old, open(sys.argv[2], 'w', encoding='utf-8') as new:
+    for line in old:
+        r = json.loads(line)
+        out = {'revid': r['rev_id'], 'timestamp': r['timestamp'], 'minor': r['minor']}
+        out['slots'] = {'main': {'texthidden': True} if r['text_hidden'] else {'content': r['text']}}
+        out |= {'commenthidden': True} if r['comment'] is None else {'comment': r['comment']}
+        out |= {'userhidden': True} if r['user_name'] is None else {'user': r['user_name'], 'userid': r['user_id']}
+        new.write(json.dumps(out, ensure_ascii=False) + '\n')
+END
 ```
 
 ## Coordination notes
 
-- `parity-fixtures/` is gitignored — the captured `history.jsonl`,
-  `python_replay.json`, etc. do not get committed. Only this wishlist
-  file and any newly-discovered fixture metadata (a future `parity-fixtures-metadata/`
-  if we want one) get committed.
-- The parallel agent should avoid touching the algorithm crate or
-  any code under `crates/`. The legitimate edits this agent makes
-  are: this file, `notes/decisions-needed.md`, and (rarely)
-  `scripts/*.py`. Anything else is out of scope; file an entry in
-  `notes/decisions-needed.md` instead.
-- Captures hit `*.wikipedia.org`; be polite. The default `--between
-  0.3` is safe. Don't run more than one capture process simultaneously
-  against the same `{lang}.wikipedia.org` host (the polite delay is
-  per-process, not per-host).
-- Long captures: Obama-class (60 k+ revs) takes about 15-30 min wall
-  time. fr/Paris-class (20 k revs) takes about 10 min. Plan accordingly.
-
-## Rate-limit coordination
-
-**One capture process per host.** The `capture-history` binary uses a
-polite per-process delay (default 300 ms between batches), but that's
-*per process* — two corpus agents both hitting `en.wikipedia.org` at
-the same time effectively halves the polite delay and risks MW
-throttling. Before claiming any `en/*` row, run
-
-```bash
-pgrep -af "capture-history.*--only en/" ; pgrep -af "scripts/capture_history.py"
-```
-
-and wait for any existing en-targeted capture process to exit before
-starting your own. Different language hosts (e.g. `ja.wikipedia.org`,
-`ru.wikipedia.org`) don't share rate-limit state, so non-en captures
-can run in parallel with each other AND in parallel with an existing
-en capture.
-
-Suggested first-pass order when starting fresh:
-
-1. **Validate rows whose capture is already done** (status `pending —
-   capture-only-step-2-and-3`). These need python_replay + parity-check;
-   no MW API calls.
-2. **Non-en language anchors** (ja, ru, es, pt, he, hi) — different
-   hosts, no contention.
-3. **En articles**, only after `pgrep` shows no other en capture is
-   running.
+- `parity-fixtures/` is gitignored. Only this file gets committed.
+- The parallel agent should avoid touching any code under `crates/`. The legitimate edits
+  are: this file, `notes/decisions-needed.md`, and (rarely) `scripts/*.py`.
+- Be polite: only **one capture for each `{lang}.wikipedia.org`** at a time. Different
+  languages can be captured at the same time.
+- In May, a page with 20,000 revisions took about 10 minutes, and one with 60,000 took 15
+  to 30.
 
 ## Queue
 
@@ -133,24 +104,12 @@ this row up until the named blocker clears."
 | en | 5042916 | (latest) | Climate_change | unknown | high-traffic, heavily-edited, contentious science topic | 100000 | blocked-on-running-en-capture |
 | en | 19283 | (latest) | Microsoft | unknown | corporate/biography crossover, many editors | 30000 | blocked-on-running-en-capture |
 
-When the main-thread en capture process exits, **all `blocked-on-running-en-capture`
-rows automatically convert to `pending`** (the corpus agent doesn't
-need permission, just needs to verify via `pgrep` that no other en
-capture has started in the meantime).
+The numbers in the column `rev_id` are the revisions that were compared in May. To get the
+history up to there, use `--until REV_ID`.
 
-The `(latest)` rev_ids in the language-anchor rows need to be resolved
-before capture. Use:
+## Compared in May
 
-```bash
-curl -s "https://{lang}.wikipedia.org/w/api.php?action=query&prop=revisions&rvprop=ids&pageids={page_id}&format=json&formatversion=2" \
-  | jq '.query.pages[0].revisions[0].revid'
-```
-
-then create `parity-fixtures/{lang}/{page_id}/{rev_id}/meta.json` with
-the shape used by the existing fixtures (see one of the already-captured
-fixtures for the JSON schema).
-
-## Already in corpus (don't re-capture; here for context)
+These had no differences to the Python code of that time.
 
 | lang | page_id | rev_id | title | revs | status |
 |---|---|---|---|---|---|

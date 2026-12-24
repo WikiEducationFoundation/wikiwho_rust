@@ -1,267 +1,146 @@
-# Deploying wikiwho_rust on Wikimedia Cloud
+# Running it on Wikimedia Cloud
 
-Stand up a fresh VPS in the **`globaleducation`** Horizon project,
-running the Rust WikiWho rewrite in **lazy-populate** mode
-(cache-miss fills storage on demand) with **EventStreams ingest
-following only `simplewiki`**.
+There is one program, `wikiwho-server`, behind nginx. It needs no database, and nothing
+has to be prepared for a wiki or a page.
 
-Goal: observe how it performs under real traffic without affecting
-the live service at `wikiwho.wmcloud.org`.
+A small machine is enough. The program uses about 50 MB of memory at first. Its caches can
+grow to 512 MB, and pages that are being analysed come on top of that. On disk, a million
+revisions take about 80 MB.
 
-Total hands-on time: ~5 minutes. First-boot build runs unattended
-for ~5–10 minutes after that.
+## A new machine
 
----
+You need access to the project `globaleducation` in
+[Horizon](https://horizon.wikimedia.org/), with an SSH key.
 
-## Prerequisites
+1. **Launch the machine.** Horizon → Compute → Instances → Launch Instance:
 
-1. **Horizon access** to the `globaleducation` project.
-   Switch to it from the top-left selector at
-   <https://horizon.wikimedia.org/>.
-2. **An SSH key** registered in Horizon → Compute → Key Pairs.
-3. **A target hostname** in mind (e.g. `wikiwho-rs.wmcloud.org`).
-   Anything in the `.wmcloud.org` zone the Horizon web proxy will
-   accept works.
+   | Field | Value |
+   |---|---|
+   | Instance Name | e.g. `wikiwho-rs-1` |
+   | Source | The latest Debian |
+   | Flavor | `g3.cores4.ram8.disk20` |
+   | Networks | The project's default |
+   | Security Groups | `default`, `web` |
+   | Key Pair | Your key |
 
----
+   Paste [`deployment/wmcloud_setup.sh`](deployment/wmcloud_setup.sh) into Configuration →
+   Customization Script. It runs when the machine starts for the first time, builds the
+   server from the branch `main`, and starts it. To build another branch, write
+   `export REPO_REF=some-branch` in the script's second line.
 
-## Step 1 — Launch the VPS
+2. **Watch it.** This takes 5 to 10 minutes. You can log in once Puppet has run, which can
+   take half an hour. Until then, you get `Permission denied (publickey)`.
 
-Horizon → Compute → Instances → **Launch Instance**:
+   ```sh
+   ssh -J <wikitech-username>@bastion.wmcloud.org debian@wikiwho-rs-1.globaleducation.eqiad1.wikimedia.cloud
+   sudo tail -f /var/log/wikiwho-rs-setup.log
+   ```
 
-| Field | Value |
-|---|---|
-| Instance Name | `wikiwho-rs-1` |
-| Source | Image: latest **Debian** (12 or 13) |
-| Flavor | `g3.cores4.ram8.disk20` (or similar). Bigger disk = more headroom for cache-miss growth. |
-| Networks | The project default (currently `VXLAN/IPv6-dualstack`) |
-| Security Groups | `default`, `web` |
-| Key Pair | Your registered key |
+3. **Make it public.** Horizon → Network → Web Proxies → Add Web Proxy, with a hostname
+   (e.g. `wikiwho-rs`, which becomes `wikiwho-rs.wmcloud.org`), the machine, `http` and
+   port `80`.
 
-Open the **Configuration** tab and paste the contents of
-[`deployment/wmcloud_setup.sh`](deployment/wmcloud_setup.sh)
-into **Customization Script** (a.k.a. User Data). Cloud-init runs
-it once as root on first boot.
+4. **Try it.**
 
-Click **Launch Instance**.
+   ```sh
+   curl https://wikiwho-rs.wmcloud.org/healthz
+   curl 'https://wikiwho-rs.wmcloud.org/simple/api/v1.0.0-beta/rev_content/Photosynthesis/?o_rev_id=true'
+   curl 'https://wikiwho-rs.wmcloud.org/en/whocolor/v1.0.0-beta/Wikipedia:Sandbox/0/'
+   ```
 
-> **To customize without editing the script,** prepend env-var
-> exports at the top of the user-data block:
->
-> ```bash
-> #!/usr/bin/env bash
-> export INGEST_LANGS=simple,zh   # follow simple + Chinese
-> export REPO_REF=some-branch     # build a non-main branch
-> # ...rest of wmcloud_setup.sh below
-> ```
+   The first one shows whether the server runs, the others whether it can reach
+   Wikipedia. Then compare it with production:
 
-## Step 2 — Watch first boot finish
+   ```sh
+   scripts/compare_servers.py https://wikiwho-rs.wmcloud.org https://wikiwho-api.wmcloud.org \
+       en 'Jesse Owens' Photosynthesis 'Splatoon 3'
+   ```
 
-Once the instance shows **Active** in Horizon, SSH in via the
-Wikimedia Cloud bastion (the VPS doesn't get a public IP — your
-Wikitech SSH key is pulled in via LDAP through bastion):
+5. **See whether it hears about hidden revisions.** This part has never been tried with
+   the real stream of events, so please look at it:
 
-```bash
-ssh -J <wikitech-username>@bastion.wmcloud.org debian@wikiwho-rs-1.globaleducation.eqiad1.wikimedia.cloud
-sudo tail -f /var/log/wikiwho-rs-setup.log
+   ```sh
+   sudo journalctl -u wikiwho-rs-server | grep mediawiki
+   ls -l /var/lib/wikiwho-rs/storage/*.json
+   ```
+
+   There should be two files, `mediawiki.page-delete.json` and
+   `mediawiki.revision-visibility-change.json`, that change every minute or so, and no
+   warnings that repeat.
+
+## A new version
+
+From your own computer:
+
+```sh
+scripts/remote-deploy.sh                 # the latest version of main
+scripts/remote-deploy.sh --ref some-sha  # any other
 ```
 
-> **First-boot SSH gotcha.** A fresh VPS doesn't trust your
-> Wikitech-published SSH key until the **first Puppet run** copies
-> the LDAP keys onto the box. Puppet runs every ~30 minutes by
-> default, so expect a 15–30 minute wait between Horizon showing
-> Active and SSH actually working. Symptom: `Permission denied
-> (publickey)`. The setup script runs as root via cloud-init and
-> finishes regardless — you'll just be late to see it.
+This logs in to the machine (`VPS_HOST`, by default
+`wikiwho-rust.globaleducation.eqiad1.wikimedia.cloud`) as `WIKITECH_USER` (by default your
+local user name) and runs `sudo wikiwho-redeploy` there, which pulls, builds, installs,
+restarts and checks `/healthz`.
 
-Wait for the line `=== Setup complete @ ... ===`. Below it you
-should see a healthz JSON line:
+**From the version of May 2026:** add `--wipe-storage` the first time, to get rid of the
+old files. Nobody reads them any more. The ingest daemon is removed automatically. On that
+machine, `wikiwho-redeploy` still is the old script when you run it for the first time.
+So log in and run the new one instead:
 
-```json
-{"status":"ok","version":"0.0.0","storage_root":"/var/lib/wikiwho-rs/storage"}
+```sh
+sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust fetch origin
+sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust checkout main
+sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust pull --ff-only
+sudo bash /home/wikiwho/wikiwho_rust/deployment/redeploy.sh --wipe-storage
 ```
 
-Verify both services are running:
+## Before the Dashboard uses it
 
-```bash
-sudo systemctl status wikiwho-rs-server wikiwho-rs-ingest
+Pages with a few thousand revisions are ready within seconds when somebody asks for them
+for the first time. The largest ones take minutes, and the Dashboard gives up after about
+three. So ask for the pages that matter beforehand, one at a time, with one title per line
+in `titles.txt`:
+
+```sh
+while read -r title; do
+    encoded=$(python3 -c 'import sys, urllib.parse as u; print(u.quote(sys.argv[1], ""))' "$title")
+    curl -s -o /dev/null -w "%{http_code} %{time_total} $title\n" \
+        "http://127.0.0.1:8088/en/api/v1.0.0-beta/rev_content/$encoded/0/"
+done < titles.txt
 ```
 
-Both should report `active (running)`.
+A line that begins with 408 means that the page needs more than four minutes. The work goes
+on, so just run it again later. The result stays on disk, and after that only new revisions
+are fetched.
 
-## Step 3 — Add the Horizon web proxy
+Then change the domain in the Dashboard, see [README.md](README.md).
 
-Horizon → Network → **Web Proxies** → **Add Web Proxy**:
+## Settings
 
-| Field | Value |
-|---|---|
-| Hostname | e.g. `wikiwho-rs` (becomes `wikiwho-rs.wmcloud.org`) |
-| Backend instance | `wikiwho-rs-1` |
-| Backend protocol | `http` |
-| Backend port | `80` |
+They are in `/etc/systemd/system/wikiwho-rs-server.service`, which comes from
+[`deployment/wikiwho-rs-server.service`](deployment/wikiwho-rs-server.service). Each new
+version replaces that file. What you add with `sudo systemctl edit wikiwho-rs-server` is
+kept.
 
-The Horizon proxy terminates TLS at its edge and forwards plain
-HTTP to the VPS. The nginx config we ship listens on `:80` with
-no TLS of its own.
-
-Wait ~30 seconds for DNS to propagate, then verify from your
-laptop:
-
-```bash
-curl -s https://wikiwho-rs.wmcloud.org/healthz | jq .
-```
-
-You should see the same healthz JSON.
-
-## Step 4 — Smoke-test the cache-miss path
-
-Cold-build a small simplewiki article. The **first** request
-returns `408` with the "still processing" envelope (per
-[API.md §1](API.md)); the **second** request, after the
-background task finishes, returns real data:
-
-```bash
-URL="https://wikiwho-rs.wmcloud.org/simple/api/v1.0.0-beta/rev_content/Photosynthesis/"
-
-curl -i "$URL"                         # expect 408 + retry envelope
-sleep 15                               # let the background task finish
-curl -s "$URL" | jq '.revisions | length'
-```
-
-In another shell, tail the server log to watch the cache-miss in
-real time:
-
-```bash
-ssh -J <wikitech-username>@bastion.wmcloud.org debian@wikiwho-rs-1.globaleducation.eqiad1.wikimedia.cloud 'sudo journalctl -u wikiwho-rs-server -f'
-```
-
-You'll see TraceLayer's per-request lines plus a structured
-`cache_miss` info log when the background task completes.
-
-## Step 5 — Watch ingest activity
-
-```bash
-ssh -J <wikitech-username>@bastion.wmcloud.org debian@wikiwho-rs-1.globaleducation.eqiad1.wikimedia.cloud 'sudo journalctl -u wikiwho-rs-ingest -f'
-```
-
-Log lines per simplewiki edit:
-
-- `applied` — a request-built article got a new revision applied.
-- `snapshot not on disk, skipping` (debug) — an edit for an article
-  nobody has requested yet; lazy populate does not proactively pull
-  it.
-- `snapshot already at-or-ahead of event` — SSE replay; idempotent.
-- `apply failed` — investigate; check the error field.
-
----
-
-## Operations
-
-### Reset storage if disk fills
-
-The starter flavor has ~15 GB usable after OS + Rust toolchain.
-Lazy-populate against cold large articles can fill that quickly.
-Safe to wipe — it's a cache:
-
-```bash
-sudo systemctl stop wikiwho-rs-ingest wikiwho-rs-server
-sudo rm -rf /var/lib/wikiwho-rs/storage/*
-sudo systemctl start wikiwho-rs-server wikiwho-rs-ingest
-```
-
-### Add more languages to ingest
-
-```bash
-sudo systemctl edit wikiwho-rs-ingest
-# In the editor:
-[Service]
-Environment=WIKIWHO_INGEST_LANGS=simple,zh,eu
-
-sudo systemctl restart wikiwho-rs-ingest
-```
-
-The server doesn't need a per-language allowlist — it serves any
-language the storage tree contains and triggers cache-miss for any
-it doesn't.
-
-### Re-deploy after a code change
-
-**From your laptop** (no SSH-then-run two-step):
-
-```bash
-./scripts/remote-deploy.sh                 # plain redeploy
-./scripts/remote-deploy.sh --wipe-storage  # also wipe storage
-./scripts/remote-deploy.sh --ref some-sha  # deploy a specific commit
-```
-
-That ProxyJumps through `bastion.wmcloud.org` and runs
-`sudo wikiwho-redeploy` on the VPS. Defaults assume your Wikitech
-username is `$USER` and the VPS hostname is `wikiwho-rust.
-globaleducation.eqiad1.wikimedia.cloud`; override with `WIKITECH_USER=`
-and `VPS_HOST=` env vars if either is wrong.
-
-**On the VPS directly** (if you're already SSH'd in):
-
-```bash
-sudo wikiwho-redeploy
-sudo wikiwho-redeploy --ref <branch-or-sha>   # specific commit
-sudo wikiwho-redeploy --wipe-storage          # SCHEMA_VERSION bump
-```
-
-Both paths pull `main` (or the named ref), rebuild release binaries,
-install them, restart both systemd units, and verify `/healthz`.
-
-(First time on an older VPS where the symlink doesn't exist yet,
-run `sudo bash /home/wikiwho/wikiwho_rust/deployment/redeploy.sh`
-once — that self-installs `/usr/local/bin/wikiwho-redeploy`. Setups
-created after this change have it from first boot.)
-
-### Check disk and memory
-
-```bash
-df -h /var/lib/wikiwho-rs
-systemctl status wikiwho-rs-server   # Memory: line
-systemctl status wikiwho-rs-ingest
-```
-
----
-
-## Troubleshooting
-
-| Symptom | Likely cause | Fix |
+| Variable | Default | |
 |---|---|---|
-| Setup script hangs on `cargo build` | First boot — building all deps from source on a 4-core VPS takes 5–10 minutes. | Wait. `tail -f /var/log/wikiwho-rs-setup.log` shows progress. |
-| `systemctl status` shows the unit failed | Build failed, or binary path wrong. | `sudo journalctl -u wikiwho-rs-server -n 50` for the error. |
-| `curl /healthz` returns nginx 502 | Server bound to wrong address, or not running. | Confirm `WIKIWHO_BIND=127.0.0.1:8088` in the unit; restart. |
-| First cache-miss request hangs | Cold large article (e.g. Obama-class) — fetching tens of thousands of revisions from MW takes minutes. | Test with a small article (e.g. Photosynthesis on simplewiki) first. |
-| Disk full | Cache-miss filled `/var/lib/wikiwho-rs/storage`. | Reset storage (see Operations). |
-| EventStreams log shows reconnects every few seconds | Network instability or a stream filter mismatch. | Inspect `WIKIWHO_INGEST_LANGS`; if narrow, expect quiet stretches. Persistent reconnects warrant a closer look at the journal. |
+| `WIKIWHO_USER_AGENT` | `wikiwho-rs/0.0.0` | Must say how to reach you, [according to Wikimedia](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy). The service file has the address of this repository there |
+| `WIKIWHO_STORAGE` | `./var/storage` | Directory for analysed articles |
+| `WIKIWHO_BIND` | `127.0.0.1:8088` | Address to listen on |
+| `WIKIWHO_MEMORY_MB` | 256 | For analysed pages, and the same again for answers |
+| `WIKIWHO_TEXT_REQUESTS` | 4 | Blocks of texts to fetch at the same time from each wiki |
+| `WIKIWHO_COLOR_PATIENCE` | 25 | Seconds before a request for colors is told to try again. The Dashboard does that by itself |
+| `WIKIWHO_DATA_PATIENCE` | 240 | The same for `rev_content`. If you change it, look at `proxy_read_timeout` in nginx, too |
+| `WIKIWHO_API_URL` | `https://{lang}.wikipedia.org/w/api.php` | |
+| `WIKIWHO_EVENTS_URL` | `https://stream.wikimedia.org/v2/stream/` | Where Wikimedia announces what was hidden. Empty: do not listen |
+| `RUST_LOG` | `info` | `warn` if one line per request is too much |
 
----
+## What can go wrong
 
-## What this deploy does NOT verify
-
-- **Wire-format byte parity vs the live legacy service.** The
-  algorithm's parity vs the Python reference is already covered by
-  the corpus under `parity-fixtures/`; the open question is
-  *operational* — does the live service stay correct under real
-  request mixes and race conditions? Validating that needs shadow
-  traffic, which is a separate piece of work.
-- **Performance at enwiki scale.** Lazy-populate on simplewiki is a
-  smoke test, not a stress test.
-- **Sustained ingest behavior.** Hours-to-days of EventStreams
-  uptime will surface issues a short test won't.
-- **Big-article cache-miss latency.** Don't trigger an
-  Obama-class cold build by accident; it will fill the disk and
-  take many minutes.
-
----
-
-## Related docs
-
-- [README.md](README.md) — what this project is.
-- [PLAN.md](PLAN.md) — overall plan, scope, migration phases.
-- [API.md](API.md) — wire format (the public contract).
-- [STORAGE.md](STORAGE.md) — on-disk format.
-- [ALGORITHM.md](ALGORITHM.md) — the attribution algorithm + parity constraints.
-- [notes/cutover/01-wmcloud-deploy.md](notes/cutover/01-wmcloud-deploy.md) — fuller session-style runbook with rationale + open questions.
+| Symptom | What to do |
+|---|---|
+| nginx answers 502 | The server does not run: `sudo journalctl -u wikiwho-rs-server -n 50` |
+| "Wikipedia API rate limit reached" | Wikipedia told us to slow down, and waiting did not help. Check that `WIKIWHO_USER_AGENT` says who you are, and reduce `WIKIWHO_TEXT_REQUESTS` |
+| The disk is full | Delete files that were not changed for a long time ([STORAGE.md](STORAGE.md) §1), or all of them. They are only there to save time |
+| A page looks wrong | Delete its file, `<storage>/<wiki>/<page id / 1000>/<page id>.wwp`, and restart the server. If it still looks wrong, it is a bug: capture its history and compare with the original ([ALGORITHM.md](ALGORITHM.md) §9) |
+| Warnings about a stream of events | We do not hear about hidden revisions. The server tries again by itself. If that takes longer than six days, it will analyse all pages again as they are asked for |

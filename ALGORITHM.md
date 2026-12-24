@@ -1,492 +1,236 @@
-# WikiWho attribution algorithm — specification for parity
+# The WikiWho algorithm
 
-This document captures the semantics of the reference implementation in
-`../wikiwho_api/lib/WikiWho/WikiWho/wikiwho.py` precisely enough that an
-independent reimplementation can be checked for parity. Every claim here
-should be verifiable against the source; line numbers refer to that file
-unless otherwise noted.
+Given the revisions of a wiki page, WikiWho finds out for every word of every
+revision which revision introduced it, and when it was removed and brought back.
+This document describes what the algorithm does, in which version, how
+`crates/wikiwho-attribute` computes the same thing much faster, and how that is
+checked.
 
-The goal of the algorithm is, given a sequence of revisions of a wiki
-article, to assign to each *token* (word) an origin revision (which
-revision first introduced it) and a full history of *outbound*
-(deletion) and *inbound* (reintroduction) revision ids. Two tokens with
-the same string value but in different positions get distinct ids, and
-tokens that survive a delete/reintroduce round-trip retain their
-original id.
+## 1. The reference
 
-## 1. Inputs
+The Python code at <https://github.com/wikimedia/WikiWho> defines what is correct.
+There are other versions of it around, so the version matters:
 
-Each revision provides:
+| Merged | Commit | What it does |
+|---|---|---|
+| 2026-06-08 | `c3fa64d` | The original for the last time: words are matched with `difflib.Differ` |
+| 2026-06-28 | `38f4117` | Another way to match words, which pays attention to markup and moved passages. The last version used by the service's archived GitHub repository |
+| 2026-08-18 | `1d1d99c` | Improvements to it |
+| 2026-09-11 | `9f640ce` | More of them, the largest one being the attention to structure (§5). **This is what we implement** |
 
-- `id` — Wikipedia revision id (`int`)
-- `timestamp` — ISO 8601 string
-- `text` — wikitext content (string; may be `''` for hidden/missing)
-- `sha1` — content SHA-1 hex string (optional; if absent we compute one)
-- `comment` — edit summary (optional)
-- `minor` — boolean (optional)
-- `userid`, `user` — editor identity
+(`959af48`, the head when this was written, only changes a link in the README.)
 
-Two code paths feed revisions to the same `determine_authorship`
-method:
+The first Rust version, the spike of May 2026, implemented the original. In the
+latest revisions of 19 articles, it finds another origin than the current reference
+for 11 % of the tokens. So the two cannot be mixed: whatever was analysed with one
+version has to be analysed again with the other. This applies to production's pickles
+as well, which is why its answers can differ from ours (see §9).
 
-- `analyse_article(revisions)` (line 139) — JSON-shaped revisions from
-  the MediaWiki Action API.
-- `analyse_article_from_xml_dump(page)` (line 62) — `mwxml` Revision
-  objects from a dump file.
+When the reference changes again:
 
-For our purposes they are equivalent. Pick one entry shape; convert at
-the boundary.
+1. Make new dumps and random histories with it (§9) and see what differs.
+2. Change `wikiwho-attribute` until nothing does.
+3. Raise the version in `MAGIC` (`wikiwho-storage/src/codec.rs`), so that stored
+   pages are analysed again when somebody asks for them.
 
-## 2. State carried across revisions
+Function names in this document are those of the reference, `WikiWho/wikiwho.py`
+and `WikiWho/utils.py`.
 
-The `Wikiwho` object (line 32) carries:
+## 2. Revisions
 
-| Field | Purpose |
-|-------|---------|
-| `paragraphs_ht` | dict {paragraph_hash → [Paragraph, …]} of every paragraph that has appeared in any revision |
-| `sentences_ht` | dict {sentence_hash → [Sentence, …]} of every sentence that has appeared in any revision |
-| `spam_ids` | list of revision ids flagged as vandalism |
-| `spam_hashes` | list of revision SHA-1 hashes flagged as vandalism |
-| `tokens` | ordered list of every Word ever introduced (lifetime) |
-| `revisions` | dict {rev_id → Revision} of non-spam revisions |
-| `ordered_revisions` | list of rev_ids in processing order |
-| `rvcontinue` | opaque string for resuming from the WP API |
-| `title` | article title |
-| `page_id` | article id |
-| `token_id` | monotonic counter for the next token id (per article) |
-| `revision_curr` | the Revision being processed |
-| `revision_prev` | the previous successful Revision |
-| `text_curr` | the current revision's text, **lowercased** |
+Revisions are analysed one after the other, oldest first (`analyse_article`).
 
-The hash tables grow with the article's history and never shrink. This
-is the key memory cost.
+1. A revision whose text is hidden or missing is **skipped**, as if it did not
+   exist.
+2. It is **rejected as vandalism** in three cases. A rejected revision leaves no
+   trace: the next one is compared with the last accepted one.
+   - Its exact text was rejected before.
+   - It is a mass deletion: the previous accepted revision had more than 1000
+     characters, this one has fewer than 1000, and at least 40 % are gone. Minor
+     edits that have a summary are exempt.
+   - It is a copy-and-paste orgy: the tokens that are left for word matching (§5)
+     repeat more than 20 times on average. The tokens
+     `< > tr td [ ] " * { } | -` do not count.
+3. Otherwise its text is converted to lower case, split (§6), and matched with what
+   is known: first whole paragraphs, then the sentences of the remaining
+   paragraphs, then the words of the remaining sentences.
 
-## 3. Per-revision flow
+Lengths are in code points. Tokens are therefore always **lower case**, in all
+answers.
 
-For each revision (`analyse_article`, lines 145–205):
+## 3. Paragraphs
 
-### 3.1 Skip cases
+(`analyse_paragraphs_in_revision`) Each paragraph takes the first free one with
+exactly the same text (after `strip()`), looking
 
-- If `texthidden` or `textmissing` is set in the revision dict
-  (line 146), skip — do not advance `revision_prev`, do not store.
-- For the XML path, if `revision.deleted.text` or
-  `revision.deleted.restricted` (line 70), skip.
+1. among the paragraphs of the previous revision, then
+2. among all paragraphs the page ever had, in the order in which they were created.
 
-### 3.2 Hash duplicate check
+A paragraph is *free* if none of its tokens is in use yet in this revision. Whoever
+takes a paragraph takes all of its tokens. That is how a passage keeps its authors
+when it is moved, or removed and restored years later.
 
-Compute (or read) the revision SHA-1. If it matches one of
-`spam_hashes`, mark this revision as vandalism (line 80).
+This is why **the tables of all paragraphs and sentences have to survive for as
+long as the page**. Building them from the previous revision only gives wrong
+results.
 
-### 3.3 Length-based vandalism heuristic
+## 4. Sentences
 
-If the revision is **not** a good-faith move (`comment AND minor`),
-and the previous revision was sizable, and this revision is a large
-shrink, flag as vandalism (lines 85–92):
+(`analyse_sentences_in_paragraphs`) The remaining paragraphs are split into
+sentences. Two sentences are the same if their tokens are, whatever the white space
+between them. Each takes the first free one, looking
 
+1. in the paragraphs of the previous revision that nobody took, in order, then
+2. among all sentences the page ever had.
+
+There is one exception, a sentence that is **restored in part**. One or two tokens of
+an old sentence can be in use elsewhere, if at least 24 are free. The free ones must
+all have been removed by the same revision, but not by the previous one. Then the
+sentence is put together again from its free tokens, and only the others are new.
+From then on, the result comes first in the table for sentences like this.
+
+## 5. Words
+
+(`analyse_words_in_sentences`, `_match_word_sequences`) Now there are *residual*
+tokens on both sides: those of the sentences that nobody took in the previous
+revision, and those of the sentences that did not find an old one in this revision.
+If only one side has any, they were all removed, or are all new.
+
+Otherwise several passes propose matches between them. Ordinary tokens match if they
+are equal. Markup matches **by context** (`_word_match_keys`): the pipe of a link
+never matches the pipe of an infobox, and the braces of `{{cite web}}` never match
+those of `{{for-multi}}`.
+
+| Confidence | Pass |
+|---:|---|
+| 100 | The common start and end of both sides. If this cuts a template, link or comment in two, it ends before that |
+| 95–99 | Moved passages: runs of 10, 8, 6, 4 or 3 tokens that occur only once in both revisions, extended as far as possible. The further, the more certain. Also numbers in template fields with a unique name, and what is in templates whose name was only respaced |
+| 94 | Structure: paragraphs that correspond beyond doubt, because they share long passages found nowhere else, are aligned on their own. This corrects matches of phrases that occur many times on a page |
+| 92 | The brackets of a link whose target was extended |
+| 90 | `difflib.SequenceMatcher(autojunk=False)` between the common start and end, unless there would be more than 200,000 pairs of equal tokens |
+| 20 | In what the previous pass did not match, up to 10,000 pairs at a time, or in everything if it did not run: the nearest equal token, if it is at most 50 tokens away, or 10 % of the longer side if that is more |
+
+A ledger (`_MatchCandidateLedger`) settles who gets what: higher confidence wins,
+then whoever came first. A structural match is accepted as a whole or not at all,
+and all of them together only if they lead to at least three more matches, or to
+just as many.
+
+There is one correction: after a pure deletion of at least 24 tokens, words of one
+or two letters among the next 64 do not count as unchanged
+(`_demote_stale_suffix_edge_matches`).
+
+Tokens of the previous revision without a match were removed. Those of the new
+revision without one are new, and get the next token ids.
+
+## 6. Splitting
+
+(`utils.py`) Any difference here shifts all ids after it, so this has to be exact.
+
+- **Paragraphs** end at an empty line. `<table>`, `<tr>`, `{|` and `|-` begin a new
+  one, `</table>`, `</tr>` and a `|}` at the start of a line end one, except for
+  `|}}`, which is the end of a template.
+- **Sentences** end after `; `, `? `, `! `, `: `, a tab, a line break, and after a dot
+  and a space, if there are three characters before the dot which are not spaces,
+  dots or `=`. Comments, `<ref`…`/ref>` and URLs are separated from what is before
+  and after them.
+- **Tokens** are separated by spaces and line breaks. Each of 94 symbols is a token
+  of its own, but `[[`, `]]`, `{{`, `}}`, `<!--` and `-->` stay together. Each
+  Chinese or Japanese character is a token of its own, too.
+
+The reference does this with a chain of replacements over the whole text, which has
+some odd consequences. For example, `@@@@` separates sentences, and `ææææ` turns into
+a pipe. They are all reproduced, see `split.rs`. "Space", "letter" and "digit" mean
+what they mean to Python; the tables in `chars_tables.rs` come from Python itself.
+
+## 7. What is known about a token
+
+- `token_id`: its number, in order of creation, beginning with 0.
+- `o_rev_id`: the revision that created it.
+- `out`: the revisions that removed it.
+- `in`: the revisions that brought it back.
+
+`out` and `in` contain everything that happened to the token up to the latest
+revision that was analysed, even if the answer is about an older one. The original
+does this as well.
+
+An editor is the user id as text, or `0|` and the name for those who are not logged
+in, or empty if the name is hidden.
+
+## 8. How we compute it
+
+The reference looks at the whole page for every revision, and keeps a Python object
+for every token, with two lists of revisions. `wikiwho-attribute` gives the same
+result as follows:
+
+- **Only the edited part of the text is looked at.** Everything up to the last empty
+  line before the first changed character, and after the first one behind the last
+  changed character, keeps its paragraphs. Two comparisons of bytes find out where
+  that is. In rare cases an edit has an influence on paragraphs that did not change
+  (because it uses a copy that was there before, for example). This is noticed, and
+  then the rest is looked at after all (`Analyzer::match_paragraphs`).
+- **Everything has a number**: strings, tokens, sentences, paragraphs. Comparing them
+  is comparing integers.
+- **Nothing is computed that follows from something else.** A page is a list of
+  paragraphs for each revision, stored as a change to the previous one, a list of
+  sentences for each paragraph and a list of tokens for each sentence. The revision
+  that created a token follows from its number. `in` and `out` are found by going
+  through the changes once, when somebody asks ([`history.rs`](crates/wikiwho-attribute/src/history.rs)).
+- The matcher does the same as the reference's, but finds the longest common blocks,
+  the nearest neighbours and the unique passages without comparing everything with
+  everything. Text that was made to be slow is not: 2 MB of it take less than a
+  second per revision in the worst cases that we tried (`tests/hostile.rs`).
+
+So a revision costs about as much as the size of the edit, plus the time to compare
+the two texts: 0.1 ms on average, no matter whether it is the first or the 30,000th.
+
+`Page` holds the result, and is what gets stored ([STORAGE.md](STORAGE.md)). The
+`Analyzer` adds the tables that are needed to append revisions. It can be made from
+a `Page` at any time, within milliseconds, and gives the same results as if it had
+never been away.
+
+## 9. Checking
+
+`wikiwho-parity` compares everything there is to compare: which revisions are
+rejected, the ids of all tokens of every revision, and origin, `in`, `out` and text
+of every token that ever existed. To make sure that stored pages can be continued,
+it does so once more while writing the page and reading it back every few revisions.
+
+```sh
+# The reference, with its C helper, in a place of its own
+git clone https://github.com/wikimedia/WikiWho ../wikiwho
+(cd ../wikiwho && git checkout 9f640ce && pip install setuptools && python3 setup.py build_ext --inplace)
+
+# Real pages: histories as MediaWiki returns them, see scripts/capture_history.py
+scripts/reference_dump.py --wikiwho ../wikiwho parity/ histories/*.jsonl
+cargo run --release -p wikiwho-parity -- real parity/ histories/*.jsonl
+
+# Random pages, with moves, copies, reverts, vandalism and broken markup
+scripts/reference_fuzz.py --wikiwho ../wikiwho --seconds 60 random.jsonl
+cargo run --release -p wikiwho-parity -- random random.jsonl
 ```
-if previous.length > 1000
-   and current.text_len < 1000
-   and (current.text_len - previous.length) / previous.length <= -0.40:
-    vandalism = True
-```
 
-Constants are module-level (lines 22–28):
-
-```
-CHANGE_PERCENTAGE = -0.40
-PREVIOUS_LENGTH = 1000
-CURR_LENGTH = 1000
-UNMATCHED_PARAGRAPH = 0.0
-TOKEN_DENSITY_LIMIT = 20
-TOKEN_LEN = 100
-FLAG = "move"
-```
-
-Port these constants exactly.
-
-### 3.4 If vandalism: roll back
-
-Set `revision_curr = revision_prev`, append to `spam_ids` and
-`spam_hashes`, **do not call `determine_authorship`**, do not advance
-the revision pointer logically.
-
-### 3.5 If not vandalism: process
-
-Build a fresh `Revision()`, populate metadata, **lowercase** the text
-(line 123), and call `determine_authorship`. If that detects vandalism
-(returns True via `possible_vandalism`), roll back as in 3.4.
-Otherwise add to `revisions` and `ordered_revisions`.
-
-### 3.6 Reset
-
-`self.temp = []` at the end of every revision (line 137).
-
-## 4. `determine_authorship` — the matching cascade
-
-Called once per non-spam revision (line 207). It runs three levels in
-sequence, each handling what the previous didn't:
-
-```
-analyse_paragraphs_in_revision(self)
-    → unmatched_paragraphs_curr, unmatched_paragraphs_prev, matched_paragraphs_prev
-
-if unmatched_paragraphs_curr:
-    analyse_sentences_in_paragraphs(unmatched_paragraphs_curr, unmatched_paragraphs_prev)
-        → unmatched_sentences_curr, unmatched_sentences_prev, matched_sentences_prev, total_sentences
-
-    if unmatched_paragraphs_curr count / current paragraphs > UNMATCHED_PARAGRAPH (0.0):
-        possible_vandalism = True   # if any paragraph is unmatched, possible vandalism
-
-    if unmatched_sentences_curr:
-        analyse_words_in_sentences(unmatched_sentences_curr, unmatched_sentences_prev, possible_vandalism)
-            → matched_words_prev, vandalism
-```
-
-After the cascade, **outbound deletion is recorded** for any unmatched
-previous word (lines 257–270), unless the revision was flagged as
-vandalism.
-
-Then the function **resets `matched` flags** on every paragraph,
-sentence, and word it touched (lines 273–305), and **updates `inbound`
-and `last_rev_id`** for matched words. The reset has to happen because
-`matched` is shared mutable state across revisions; without resetting,
-a matched word would not be available to match in a later revision.
-
-This reset is one of the most bug-prone parts of the reference. Our
-implementation should not use a shared `matched` flag at all — use
-per-iteration sets instead.
-
-### 4.1 Paragraph matching (lines 327–459)
-
-For each non-empty paragraph in the current text:
-
-- Compute MD5 of the paragraph (`calculate_hash` in utils.py).
-- Look it up in `revision_prev.paragraphs` (previous-revision hash
-  table). If found and unmatched:
-  - If no word in any sentence of that paragraph is already matched
-    (`matched_one == False`), match the whole paragraph: mark
-    paragraph, every sentence, every word as matched. Reuse the
-    paragraph reference in the current revision.
-  - If all words are already matched (`matched_all == True`), just
-    mark the paragraph as matched and continue.
-  - Otherwise leave it unmatched.
-- If not matched against `revision_prev`, look it up in the global
-  `paragraphs_ht` (every paragraph ever seen in this article). Same
-  logic. This is what lets a deleted-and-reintroduced paragraph
-  inherit all the token ids of its original tokens.
-- If still not matched, create a new `Paragraph()` and add it to the
-  current revision; it goes into `unmatched_paragraphs_curr` for the
-  next stage.
-
-Previous-revision paragraphs that weren't matched become
-`unmatched_paragraphs_prev`.
-
-**Quirk to mirror:** if the same paragraph hash appears multiple times
-in a previous revision (lines 449–455), the code disambiguates by
-counting occurrences via `self.temp`. Our implementation can use a
-queue-per-hash instead, which is cleaner.
-
-### 4.2 Sentence matching (lines 461–582)
-
-For each *unmatched* paragraph in the current revision:
-
-- Split into sentences (`split_into_sentences`).
-- For each sentence:
-  - Trim, skip if empty.
-  - Tokenize and rejoin with single spaces (line 479):
-    `sentence = ' '.join(split_into_tokens(sentence))`.
-    This normalizes whitespace.
-  - MD5-hash the normalized sentence.
-  - Look up in each `unmatched_paragraph_prev`'s `sentences` dict. If
-    found, unmatched, no word already matched → match it (lines
-    487–511).
-  - Failing that, look up in the global `sentences_ht` (lines 519–550).
-  - If still unmatched, create a new `Sentence()` and add it to the
-    paragraph; queue it for token-level matching.
-
-Previous-paragraph sentences not matched go into
-`unmatched_sentences_prev`, with `matched=True` set on them (lines
-578–580) to prevent later iterations from re-matching.
-
-### 4.3 Token-level matching (lines 584–691)
-
-For each *unmatched* sentence pair (current vs. previous):
-
-1. Build `text_prev` — flat list of all unmatched word values in
-   `unmatched_sentences_prev`.
-2. Build `text_curr` — flat list of all word values in
-   `unmatched_sentences_curr`, stored back into each sentence's
-   `splitted`.
-3. **Vandalism check 1 (line 604):** if `text_curr` is empty, this is
-   purely a deletion. Return without changes to current sentences;
-   outbound for previous tokens will be set in the caller.
-4. **Vandalism check 2 (lines 608–613):** if `possible_vandalism` was
-   set (because most paragraphs were new) AND the average frequency of
-   tokens in `text_curr` exceeds 20 (`TOKEN_DENSITY_LIMIT`), confirm
-   vandalism and stop. (This catches copy-paste vandalism — pasted
-   text has anomalously high token repetition.)
-   - `compute_avg_word_freq` in utils.py: build a `Counter` over tokens,
-     ignore tokens shorter than `TOKEN_LEN` (100 chars), return mean
-     count.
-5. **Insertion-only case (lines 616–629):** if `text_prev` is empty,
-   every current token is new. Create a fresh `Word()` for each, with
-   a new `token_id`, `origin_rev_id = current_rev_id`.
-6. **General case (lines 631–691):** run `difflib.Differ.compare(text_prev, text_curr)`.
-   Walk the resulting diff transcript:
-   - `' x'` (matched): pop the first unmatched previous word with
-     `value == x`, mark it matched, append it to the current sentence.
-   - `'-x'` (deleted): pop the first unmatched previous word with
-     `value == x`, mark it matched, append its outbound with the
-     current rev id.
-   - `'+x'` (added): create a fresh `Word()`, new `token_id`,
-     `origin_rev_id = current_rev_id`, append to the current sentence
-     and to `self.tokens`.
-
-The "pop the first unmatched word with this value" semantics is
-**critical for parity** — when the same word string appears multiple
-times in the previous revision, the order in which we consume them
-determines which token_id ends up where.
-
-### 4.4 Recording outbound and inbound
-
-After the cascade succeeds (lines 257–305):
-
-- **Outbound** (deletions): for every unmatched previous-revision word
-  not already recorded, append the current rev id to its `outbound`.
-- **Inbound** (reintroductions): for every matched previous-revision
-  word whose `last_rev_id != revision_prev.id` (i.e., it was absent
-  from at least one revision and is now back), append the current rev
-  id to its `inbound`. Update `last_rev_id` regardless.
-
-### 4.5 Hash table updates
-
-After successful (non-vandalism) processing (lines 308–323):
-
-- New paragraphs go into `paragraphs_ht[hash]` (append).
-- New sentences go into `sentences_ht[hash]` (append).
-- After insertion, `paragraph.value = ''` and `sentence.value = ''` to
-  drop the raw text (lines 314, 322) — they're no longer needed once
-  hashed. `sentence.splitted = None` (line 323) for the same reason.
-
-## 5. Tokenization
-
-Defined in `lib/WikiWho/WikiWho/utils.py`. Port these patterns
-verbatim; any difference shifts every downstream token id.
-
-| Function | Behavior |
-|----------|----------|
-| `calculate_hash(text)` | `hashlib.md5(text.encode('utf-8')).hexdigest()` |
-| `split_into_paragraphs(text)` | split on `\n\n+` (one or more blank lines); also various MediaWiki paragraph break patterns — see source |
-| `split_into_sentences(text)` | split on sentence-ending punctuation followed by whitespace; with MediaWiki-specific tweaks |
-| `split_into_tokens(text)` | the actual tokenizer: splits on whitespace AND emits punctuation, wiki-markup characters (`{{}}[]<>=|`), references, etc., as separate tokens |
-
-**Read this file end-to-end before writing the tokenizer in Rust.** It
-is short but has years of accumulated edge cases. The regex patterns
-are the spec.
-
-The text is **lowercased** before tokenization (`wikiwho.py:123`,
-`text_curr = text.lower()`), so the tokenizer sees lowercase input.
-
-## 6. The diff: `difflib.Differ` and what to replace it with
-
-The reference uses `difflib.Differ().compare(text_prev, text_curr)`
-where both inputs are lists of token strings. `Differ` returns a
-transcript line per output position, prefixed with `'  '`, `'- '`,
-`'+ '`, or `'? '` (we ignore `'?'`).
-
-`Differ` is built on `SequenceMatcher` which uses a longest-common-
-subsequence variant. It is **not** Myers diff and has different
-tie-breaking on ambiguous diffs.
-
-### Recommended replacement
-
-Use **Myers diff** on `&[u32]` token id sequences (after interning).
-For the common case (small edits to a long sequence), Myers is O(N + D²)
-where D is the edit distance, which beats `Differ`'s O(N·M).
-
-### Parity caveat
-
-When the same token string appears multiple times in both `text_prev`
-and `text_curr`, `Differ` and Myers may match them to different
-positions. This is observable as different `o_rev_id`s on otherwise-
-identical-looking tokens. There are two approaches:
-
-1. **Hope this doesn't matter much.** Run the parity corpus and see
-   how many tokens diverge. If <0.1% of tokens differ on average and
-   none of the affected revisions are in critical articles for
-   downstream consumers, accept the divergence and document it.
-2. **Match Differ's tie-breaking exactly.** Differ uses a specific
-   "anchor-match" heuristic that prefers matches surrounded by other
-   matches. This is specifiable; the CPython source for `SequenceMatcher`
-   is the reference. If parity demands it, port this on top of Myers.
-
-Start with (1). Move to (2) only if the parity corpus shows a real
-problem.
-
-> **Resolved 2026-05-22:** Myers diff on `&[u32]` interned token ids.
-> Threshold for escalating to Differ-compatible tie-breaking: >0.1% of
-> tokens diverge across the parity corpus, OR any divergence in the
-> known-hard articles (Obama, Trump, COVID-19, Israel–Hamas war,
-> Hitler, Jesus, Wikipedia itself).
->
-> **Re-resolved 2026-05-23:** the >0.1% trip-wire fired. With Python-
-> replay ground truth, Myers diverged by 3-4% in token allocations,
-> which cascaded to ~14% per-token `o_rev_id` mismatches on
-> Photosynthesis. Three of four consumers (Dashboard ArticleViewer,
-> XTools, WhoWroteThat) render attribution per-token, so the
-> divergence is consumer-visible. Switched to a faithful port of
-> Python's `difflib.Differ` (Ratcliff/Obershelp matcher) — see
-> `crates/wikiwho-attribute/src/differ.rs`. All four captured-history
-> fixtures now hit 100.00% all-fields against Python ground truth.
-> Myers stays compiled in `diff.rs` but is no longer wired into the
-> cascade; the open question of whether Myers or Differ produces
-> *better* human-comprehensible attribution lives in
-> `notes/diff-algorithm-revisit.md`.
-
-## 7. Editor identity
-
-The `editor` field on a Revision (used in output JSON) is a string:
-
-- For registered users: `str(user_id)`
-- For anons / unregistered: `'0|<name>'` where `<name>` is the IP or
-  username string (note the leading `'0|'` sentinel)
-- For missing identity: `''`
-
-Logic in `wikiwho.py:107–120` and `wikiwho.py:182–188`.
-
-The whocolor pipeline (`wikiwho/wikiwho_simple.py:get_whocolor_data`)
-treats anon editors as a hash for CSS class purposes (an MD5 of the
-`'0|name'` string) so anon edits stay color-grouped without exposing
-identifying details.
-
-## 8. Output shapes
-
-See [API.md](API.md) for the response builders
-(`get_revision_content`, `get_revision_min_content`, etc.) and the
-exact JSON schemas the downstream consumers expect.
-
-## 9. Quirks to mirror (the "did you know" list)
-
-These are non-obvious behaviors that *will* break parity if missed:
-
-1. **Text is lowercased** before tokenization. So all token strings
-   in the output JSON are lowercase. Yes, even proper nouns.
-2. **Empty paragraphs and empty sentences are skipped** (lines 340,
-   476). They don't get hashed; they don't go into the hash tables.
-3. **Whitespace in sentences is normalized** before hashing (line 479)
-   — sentence content goes through `split_into_tokens` and is rejoined
-   with single spaces. So `"foo  bar"` and `"foo bar"` have the same
-   sentence hash. Paragraph hashing does NOT do this (the source has
-   a TODO at line 343 wondering whether it should).
-4. **`temp` counter trick** for duplicate paragraph/sentence hashes
-   in the previous revision (lines 449–455, 569–573). When the same
-   hash appears N times, the Nth occurrence is selected on the Nth
-   lookup. Our implementation should use a queue/iterator instead.
-5. **Vandalism rollback returns `revision_curr = revision_prev`**
-   (lines 96, 130, 172, 196). After this, the next revision will see
-   `revision_prev = whatever_was_two_revisions_ago_or_the_last_good_one`.
-6. **`RecursionError` is caught** and logged to a DB table
-   (`wikiwho_api/api/handler.py:532–550`). Python sets recursion limit
-   to 5000 in `handler.py:37`. The actual recursion in the algorithm
-   comes from… honestly we don't see it directly in the code — it
-   must come from deep dict/list nesting during pickle load on huge
-   articles. The Rust rewrite shouldn't hit this.
-7. **Hash collisions are not handled.** The reference uses MD5 and
-   assumes no collisions across paragraphs or sentences of an article.
-   In practice this is fine; an article would need to contain two
-   paragraphs that MD5-collide for it to matter. Mirror this
-   assumption.
-8. **`spam_hashes` is checked first, before the heuristic.** A revision
-   with the same SHA-1 as a known-spam revision is automatically spam,
-   no further checks. This is how repeated identical vandalism gets
-   filtered cheaply.
-9. **The hash of an empty string is included** in `paragraphs_ht` if
-   the very first revision has empty paragraphs — except it doesn't,
-   because empty paragraphs are skipped. Just don't worry about this.
-10. **`page.namespace == 0`** is the only namespace processed. Anything
-    else is rejected upstream in `WPHandler.handle()`. For the rewrite,
-    enforce the same constraint at the API boundary.
-
-## 10. Parity test methodology
-
-Two levels of parity check:
-
-### Level A: token-by-token JSON match
-
-For each fixture `(lang, page_id, rev_id)`, compare the rewrite's
-output for `rev_content/rev_id/{rev_id}/?o_rev_id=true&editor=true&token_id=true&in=true&out=true`
-against the snapshot. The two must agree on:
-
-- `article_title`, `page_id`, `success`
-- For each token in the `tokens` array, in order:
-  - `str`
-  - `o_rev_id`
-  - `editor`
-  - `token_id` ← this is the strict test; if token ids differ, the
-    rewrite is processing revisions in a different order or with a
-    different splitter
-  - `in` (list of rev_ids)
-  - `out` (list of rev_ids)
-
-### Level B: lifetime equivalence
-
-For an article with N revisions, process revisions 1..k for each
-1 ≤ k ≤ N and check that the result at revision k matches the
-reference's snapshot at the same point. (Don't actually do this for
-every k for every article — sample.) This catches algorithm-state
-divergences that only manifest after many revisions.
-
-If level A passes, level B will almost certainly pass too; level B
-is the long-tail correctness check.
-
-### Acceptable divergences (documented exceptions)
-
-- **Diff tie-breaking** on duplicate tokens. Document the rate of
-  divergence. If it exceeds 0.1% of tokens overall, escalate to
-  implementing Differ-compatible tie-breaking (§6).
-
-### Unacceptable divergences
-
-- Different token strings.
-- Different `editor` values.
-- Different total token counts in a revision.
-- Missing or extra revisions in the output.
-- Different paragraph or sentence boundaries (would show up as
-  different token ordering).
-
-## 11. Things the algorithm does NOT do
-
-For completeness, things the reference is sometimes mistakenly
-believed to do but actually doesn't:
-
-- It does not preserve the original whitespace of the wikitext —
-  tokens are stored as their lowercased values, separated by spaces
-  in output.
-- It does not track edits at the character level — only token level.
-- It does not handle the wikitext semantically; it treats brackets,
-  pipes, equals signs, etc., as token characters that happen to split.
-- It does not detect moves of text within a revision — a moved
-  paragraph reads as "deleted here" + "reintroduced there" with the
-  same token ids (because the same paragraph hash matches via
-  `paragraphs_ht`).
-- It does not deduplicate identical tokens within a single revision —
-  two occurrences of "the" are two `Word` objects with different
-  `token_id`s.
-
-## References to the reference implementation
-
-| Concept | File | Lines |
-|---------|------|-------|
-| Top-level state | `wikiwho.py` | 32–53 |
-| `analyse_article` (JSON path) | `wikiwho.py` | 139–205 |
-| `analyse_article_from_xml_dump` | `wikiwho.py` | 62–137 |
-| `determine_authorship` | `wikiwho.py` | 207–325 |
-| `analyse_paragraphs_in_revision` | `wikiwho.py` | 327–459 |
-| `analyse_sentences_in_paragraphs` | `wikiwho.py` | 461–582 |
-| `analyse_words_in_sentences` | `wikiwho.py` | 584–691 |
-| Tokenization | `utils.py` | (entire) |
-| Data classes | `structures.py` | (entire) |
-| Response builders | `wikiwho_simple.py` | (entire) |
-| Spam constants | `wikiwho.py` | 22–29 |
-| Recursion limit | `api/handler.py` | 37 |
-| Pickle locking | `api/utils_pickles.py` | 31–64 |
+If a random page differs, `scripts/reference_shrink.py` reduces it to its essence. A
+few hundred random pages are part of the tests (`crates/wikiwho-parity/tests`), so
+`cargo test` notices changes without needing the reference.
+
+| | Pages | Revisions | Differences |
+|---|---:|---:|---:|
+| Real articles of the reference's own tests | 19 | 4,189 | 0 |
+| Random histories | 23,675 | 592,286 | 0 |
+| A page of 145 KB, made of real text and random edits | 1 | 1,000 | 0 |
+
+Comparing with **production's answers** is something else, because they depend on the
+version that analysed the page, on revisions that were hidden in the meantime, and
+on when that happened. Use `scripts/compare_servers.py` for that, and do not expect
+everything to be equal.
+
+## 10. What it does not do
+
+- It works with words, not with characters: who corrects a typo is the author of the
+  word.
+- White space and upper case are not attributed to anybody.
+- It does not understand markup. The words of a template are attributed to whoever
+  wrote them on the page, but what the template adds to the rendered page is not in
+  the text at all.
+- Whoever reverts an edit does not become the author of anything, but whoever copies
+  a passage within a page is the author of the copy.

@@ -20,6 +20,132 @@ Format:
 
 ---
 
+## 2026-12-24 — Which version of WikiWho to match [non-blocking]
+
+**Context:** CLAUDE.md and ALGORITHM.md said "port of Python's `difflib.Differ`", because that is
+what the reference did in May. On 2026-06-28 the reference replaced it with another way to match
+words, and changed that twice more (ALGORITHM.md §1). Parity with the reference and keeping
+Differ were no longer possible together. The spike's port finds another origin than the current
+reference for 11 % of the tokens.
+
+**Options:**
+- **A.** Match the current reference (`9f640ce`, September 2026). That is what the original service
+  will do if it is up to date.
+- **B.** Match the version that production runs right now. I do not know which one that is: the
+  archived repository of the service on GitHub uses the one of June, and the new one on GitLab was
+  not reachable.
+- **C.** Keep Differ. Same results as in May, but different from everything that is developed now.
+
+**Recommendation:** **A**, and this is what is implemented. If production uses the version of June,
+it will catch up at some point. Please find out which one it is, because that decides what to expect
+from the comparison before the migration.
+
+---
+
+## 2026-12-24 — A new file format [non-blocking, done]
+
+**Context:** The goal was to take much less space. The spike's seven files per page were about as
+large as production's pickles (708 against 551 bytes per revision).
+
+**Options:**
+- **A.** One file per page that contains only what changed from revision to revision (81 bytes per
+  revision). Everything else is computed when the page is loaded.
+- **B.** Improve the format of STORAGE.md as it was: prepared token histories, tables, a log for new
+  revisions. Faster to read in theory, but the largest page we have loads in 54 ms with A.
+
+**Recommendation:** **A**, implemented. It also replaces "Strategy B" for `paragraphs_ht` and
+`sentences_ht`: they are complete after a restart, but made from the lists. Files of the spike are
+not read any more, so the test server's storage has to be deleted once.
+
+---
+
+## 2026-12-24 — No dumps, no ingest daemon [non-blocking, done]
+
+**Context:** PLAN.md wanted to import dumps and to follow all edits. Now a page with 1,000 revisions
+is ready in about a second when somebody asks for it for the first time, and the new revisions of a
+known page take no noticeable time.
+
+**Options:**
+- **A.** Do everything on request. One program, storage only for pages that are used, no work for
+  edits that nobody looks at, all languages from the start. Drawback: the first request for a very
+  large page takes minutes, and we depend on Wikipedia's API at that moment.
+- **B.** Follow all edits as planned.
+- **C.** A, and follow the edits of pages that we have. Saves a part of a second for each request.
+
+**Recommendation:** **A**, implemented. Large pages can be asked for beforehand (DEPLOY.md). The
+crate `wikiwho-ingest` and its service were removed; they are in the history of this repository. If
+Wikimedia's rate limits become a problem, this has to be thought over again.
+
+---
+
+## 2026-12-24 — How to color a page [non-blocking]
+
+**Context:** To have MediaWiki render wikitext with spans is slow (11 to 12 seconds for
+Photosynthesis, every time) and can break templates. The alternative is to find the tokens in the
+HTML that MediaWiki has anyway. The first attempt at this, in May, marked only 16 of 587 tokens in
+Delon Hampton, but it used a very simple method.
+
+**What is implemented:** both sides are aligned as a whole, and links, footnotes, images and
+templates are treated according to what they look like. This was compared with the original's marks,
+rendered by Wikimedia Commons:
+
+| | Marked in the same way | Missing | Wrong | Marked in addition |
+|---|---:|---:|---:|---:|
+| 19 real articles of the reference's tests | 41,871 (99.98 %) | 6 | 4 | 2,592 |
+| 31 pages of Commons, many with complicated markup | 113,846 (99.4 %) | 97 | 617 | 60,690 |
+
+Commons does not have the templates of the articles, so most of what they add was not there. It makes
+no difference whether MediaWiki uses its old parser or the new one (Parsoid).
+
+**Options:**
+- **A.** Accept that the marks are not exactly the same as the original's.
+- **B.** Go back to the original's way, with the same result and the same waiting time.
+
+**Recommendation:** **A**. The Dashboard only needs spans with the right classes, and it gets more of
+them. `tokens`, `present_editors` and all other fields are identical in any case.
+
+---
+
+## 2026-12-24 — Pages that are not articles [non-blocking]
+
+API.md §9 already said how this should work. Where it left something open, I chose:
+
+- **Text from before the window has no editor.** If a page has more than 500 revisions, we do not
+  know who wrote what was there at the start. API.md suggested to give it the first revision of the
+  window as its origin. That is still so, but the editor is now empty. Otherwise the Dashboard would
+  color all of the old text as written by whoever happened to make that revision.
+- **`window_start_rev_id` is `null` if nothing is missing,** not only with `window=full`. So clients
+  can tell whether all origins are known.
+- **WhoColor has the additional fields, too.**
+- **Nothing is written to disk,** as API.md said. Would you rather keep sandboxes and drafts on disk?
+  It would save about half a second for each page that was not asked for recently. The files are small,
+  but they would contain the drafts of users until somebody deletes them. I would leave it.
+
+---
+
+## 2026-12-24 — Redirects [non-blocking]
+
+**Context:** If a title is a redirect, the original answers for the redirect itself, which is a page
+with one line of text. We answer for the page that it leads to, and say so in `article_title` and
+`page_id`.
+
+**Recommendation:** keep it. It helps with drafts that were moved to become articles: the old title
+still works. If somebody needs the original's behavior, remove `redirects` in `look_up` and `render`
+(`crates/wikiwho-mwclient/src/lib.rs`).
+
+---
+
+## 2026-12-24 — Rate limit without exceptions [non-blocking]
+
+**Context:** PLAN.md wanted exceptions for XTools and WhoWroteThat. nginx now allows 100 requests per
+second for each client address, for everybody.
+
+**Recommendation:** keep it simple until somebody complains. XTools' exception never worked in the
+original. For WhoWroteThat, the requests come from its users' browsers, so each has an address of
+their own.
+
+---
+
 ## 2026-05-24 — WhoColor wikitext-injection: Icaro `{{multiple issues}}` template bleed [non-blocking]
 
 **Context:** After landing wikitext-level span injection and the
@@ -188,6 +314,10 @@ they will).
 > table — see `notes/cutover/02-<date>-coverage.md` for the
 > next-session diagnostic.
 
+> **Superseded 2026-12-24:** the spike did B after all, and it made each answer for
+> Photosynthesis take 11 to 12 seconds. Now the tokens are found in MediaWiki's own HTML, see
+> "2026-12-24 — How to color a page".
+
 ---
 
 ## 2026-05-23 — windowed revision fetch for ingest apply loop [non-blocking]
@@ -221,6 +351,9 @@ overhead on hot articles is bounded (MW caps `rvlimit=max` at 500/page
 per request, so even Obama is ~60 batches per apply, ~1-2 minutes
 worst case). Surface when ingest latency dashboards exist.
 
+> **Obsolete 2026-12-24:** there is no ingest any more. When somebody asks for a page, only the
+> revisions that are missing are listed and fetched.
+
 ---
 
 ## 2026-05-23 — revision-visibility-change SSE listener [non-blocking]
@@ -253,6 +386,12 @@ hidden flags).
 **Recommendation:** **C** for now, **A** if/when a downstream consumer
 or compliance audit asks for tighter revdel propagation. Worth
 documenting so we don't forget it exists.
+
+> **Resolved 2026-12-24:** a simple form of **A**. The server listens to
+> `mediawiki.revision-visibility-change` and `mediawiki.page-delete`, and forgets the page. The
+> next request analyses what is left. This is what the original does as well (it deletes the
+> pickle, since May 2023), and now that an analysis takes so little time, there is no need for
+> anything more clever. See STORAGE.md §6. **Not tried with the real streams yet.**
 
 ---
 
@@ -315,6 +454,9 @@ all use endpoint 2 (title-based), which works.
 > falling back to the 408 envelope only when the rev_id is unknown.
 > End-to-end byte-identical JSON for a known rev_id is covered by a
 > new integration test.
+
+> **Superseded 2026-12-24:** no index is needed. MediaWiki tells which page a revision belongs
+> to, in the same request that we need anyway to see whether it is still public.
 
 ---
 
@@ -400,6 +542,10 @@ revisions.bin (A), or punt entirely (C).
 > 27263 (3.8k revs, high-vandalism), and en/24544 Photosynthesis
 > (5.5k revs).
 
+> **Superseded 2026-12-24:** one file per page, see STORAGE.md. It contains the lists of all
+> paragraphs and sentences, from which the tables are made in milliseconds. So the constraint
+> behind this still holds: the state survives restarts and is complete.
+
 ---
 
 ## 2026-05-23 — parity-corpus: large prod-cache divergence on en/COVID-19 and ja/日本 (python ground truth at 100 %) [non-blocking]
@@ -458,6 +604,9 @@ for the report-to-upstream side conversation but isn't blocking the
 rewrite. Recommend codifying A by updating the wishlist playbook to
 distinguish "validated (both 100 %)" from "validated-vs-python
 (prod-cache drift)" as a valid terminal state.
+
+> **Resolved 2026-12-24:** **A**. What we compare with is the Python code, see "2026-12-24 —
+> Which version of WikiWho to match".
 
 ---
 
@@ -525,6 +674,8 @@ framework (file headers, varint encoding, mmap reader) regardless of
 byte-distribution details; the breakdown matters when we tune compressor
 choice or decide whether to inline small `hashtables.bin` into another
 file. Surface again when we hit that fork.
+
+> **Obsolete 2026-12-24:** the format does not store the tables at all.
 
 ---
 

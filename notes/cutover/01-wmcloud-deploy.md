@@ -1,5 +1,9 @@
 # 01 — WMCloud deploy: first lazy-populate VPS
 
+> **Superseded on 2026-12-24 by [DEPLOY.md](../../DEPLOY.md).** This is about the spike. Now
+> there is only one service, without an ingest daemon, and clients get their answer right
+> away instead of a 408. Kept for the record.
+
 **Goal:** stand up a Rust WikiWho server on Wikimedia Cloud
 (`globaleducation` Horizon project), running in lazy-populate mode
 (cache-miss path fills storage on demand) with EventStreams ingest
