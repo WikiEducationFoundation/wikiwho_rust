@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+use crate::html::decode;
 use crate::words::{Target, entity, hash};
 
 /// A token that is probably visible, or the target of a link.
@@ -406,7 +407,7 @@ fn name_of_note(tag: &[&str]) -> String {
     } else if let Some(length) = value.windows(2).position(|w| w[1] == "=") {
         value = &value[..length];
     }
-    value.iter().flat_map(|token| token.chars()).filter(|c| c.is_alphanumeric()).collect()
+    decode(&value.concat()).chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
 impl Reader<'_> {

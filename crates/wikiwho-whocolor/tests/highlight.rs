@@ -10,7 +10,8 @@ fn tokens(wikitext: &str) -> Vec<String> {
     page.revision_tokens(0).into_iter().map(|token| page.tokens.get(token).to_owned()).collect()
 }
 
-/// Mark up a page, and write `{text|token}` instead of a `<span>`.
+/// Mark up a page, and write `{text|token}` instead of a `<span>`, or
+/// `{text|{{cite}` if a template has made it.
 fn marked(wikitext: &str, html: &str) -> String {
     let tokens = tokens(wikitext);
     let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
@@ -23,7 +24,8 @@ fn marked(wikitext: &str, html: &str) -> String {
         rest = after;
         if let Some(id) = tag.strip_prefix("<span class=\"editor-token token-editor-7\" id=\"token-") {
             let token: usize = id.strip_suffix("\">").unwrap().parse().unwrap();
-            open.push(Some(tokens[token]));
+            let name = if tokens[token] == "{{" { tokens[token + 1] } else { "" };
+            open.push(Some(format!("{}{name}", tokens[token])));
             out.push('{');
         } else {
             let ours = match tag {
@@ -98,14 +100,15 @@ fn what_nobody_wrote_there_gets_none() {
     );
 }
 
+fn note(id: &str, body: &str) -> String {
+    format!(
+        "<li id=\"cite_note-{id}\"><span class=\"mw-cite-backlink\"><b>^</b></span> \
+         <span class=\"reference-text\">{body}</span></li>"
+    )
+}
+
 #[test]
 fn footnotes_are_found_in_the_list() {
-    let note = |id: &str, body: &str| {
-        format!(
-            "<li id=\"cite_note-{id}\"><span class=\"mw-cite-backlink\"><b>^</b></span> \
-             <span class=\"reference-text\">{body}</span></li>"
-        )
-    };
     let mark = "<sup class=\"reference\"><a href=\"#cite_note-1\">[1]</a></sup>";
     // A template gets a single span, even if there is something next to it.
     assert_eq!(
@@ -121,32 +124,75 @@ fn footnotes_are_found_in_the_list() {
         ),
         format!(
             "<p>{{Foxes|foxes}}{mark}{{ eat|eat}}{mark}{{ mice|mice}}{{.|.}}{mark}</p><ol class=\"references\">{}{}{}</ol>",
-            note("1", "{Doe. <i>Foxes</i>.|{{}"),
-            note("Roe_9-2", "{See|see}{ Roe|roe}{.|.} {<a href=\"/wiki/ISBN\">ISBN</a> 123.|{{}"),
+            note("1", "{Doe. <i>Foxes</i>.|{{cite}"),
+            note("Roe_9-2", "{See|see}{ Roe|roe}{.|.} {<a href=\"/wiki/ISBN\">ISBN</a> 123.|{{isbn}"),
             note("3", "{Doe|doe}{,|,}{ page|page}{ 7|7}{.|.}"),
         ),
     );
 }
 
+/// There are notes with these names and contents. What is marked in them?
+fn check_notes(wikitext: &str, notes: &[(&str, &str)]) {
+    let expected: String = notes.iter().map(|(id, body)| note(id, body)).collect();
+    let mut html = String::new();
+    let mut rest = &expected[..];
+    // The marks are the only things in braces.
+    while let Some(at) = rest.find(['{', '|']) {
+        html += &rest[..at];
+        rest = &rest[at + if rest[at..].starts_with('{') { 1 } else { rest[at..].find('}').unwrap() + 1 }..];
+    }
+    assert_eq!(marked(wikitext, &(html + rest)), expected);
+}
+
 #[test]
 fn the_same_source_cited_twice() {
-    let list = |first: &str, second: &str| {
-        let note = |n: u32, body: &str| {
-            format!("<li id=\"cite_note-{n}\"><span class=\"reference-text\">{body}</span></li>")
-        };
-        format!("<ol class=\"references\">{}{}</ol>", note(1, first), note(2, second))
-    };
-    let source = "<cite>Doe. Foxes. Archived from the original.</cite>";
-    let doubt = "<sup>[check]</sup>";
     // "From the original" is what the template writes, so it does not mean the
     // note with the reason.
-    assert_eq!(
-        marked(
-            "<ref>{{cite web|title=Foxes|last=Doe}}</ref>\
-             <ref>{{cite web|title=Foxes|last=Doe}} {{verify|reason=not from the original}}</ref>",
-            &list(source, &format!("{source} {doubt}")),
-        ),
-        list(&format!("{{{source}|{{{{}}"), &format!("{{{source}|{{{{}} {{{doubt}|{{{{}}")),
+    let source = "{<cite>Doe. Foxes and their dens. Archived from the original.</cite>|{{cite}";
+    check_notes(
+        "<ref>{{cite web|title=Foxes and their dens|last=Doe}}</ref>\
+         <ref>{{cite web|title=Foxes and their dens|last=Doe}} {{verify|reason=not from the original}}</ref>",
+        &[("1", source), ("2", &format!("{source} {{<sup>[check]</sup>|{{{{verify}}"))],
+    );
+}
+
+#[test]
+fn several_sources_in_a_footnote() {
+    // Authors are often written last, but shown first.
+    check_notes(
+        "<ref>Both:\n* {{book|title=Dens, a list|last=Doe|first=Al}}\n\
+         * {{news|title=Foxes; an essay|last=Roe|first=Bo|url=http://a.org/x.y.z}} {{public domain}}</ref>",
+        &[(
+            "1",
+            "{Both|both}{:|:}<ul><li>{<link><cite>Doe, Al. Dens, a list.</cite>|{{book}</li>\n\
+             <li>{<link><cite>Roe, Bo; Foxes; an essay.</cite>|{{news}\
+             { This was in the <a href=\"/wiki/Public_domain\">public domain</a>.|{{public}</li></ul>",
+        )],
+    );
+    // If nothing tells them apart, they are shown in the order they are written.
+    check_notes(
+        "<ref>{{book|title=Foxes}} {{which|date=May 2026}} {{where|date=May 2026}}</ref>",
+        &[("1", "{<i>Foxes</i>|{{book} {<sup>[which?]</sup>|{{which}{<sup>[page needed]</sup>|{{where}")],
+    );
+}
+
+#[test]
+fn footnotes_with_names() {
+    // A template has made the first and the third one, and "b" is shown nowhere.
+    check_notes(
+        "{{note|name=a|Foxes eat.}}<ref name=b>Foxes sleep.</ref>\
+         <ref>Doe (2008), p. 5</ref>{{short|Roe|2009|p=5}}<ref name=\"R&amp;D 1\">Foxes</ref>",
+        &[
+            ("a-1", "Foxes eat."),
+            ("2", "{Doe|doe}{ (|(}{2008|2008}{)|)}{,|,}{ p|p}{.|.}{ 5|5}"),
+            ("FOOTNOTERoe20095-3", "Roe 2009, p. 5."),
+            ("R&amp;D_1-4", "{Foxes|foxes}"),
+        ],
+    );
+    // After a list the numbers go on, and the same name can mean something else.
+    check_notes(
+        "<ref name=a>{{book|title=Foxes}}</ref>{{reflist}}<ref name=a>{{news|title=Foxes}}</ref>{{reflist}}",
+        &[("a-1", "{<i>Foxes</i>|{{book}"), ("a-2", "{<i>Foxes</i>|{{news}")],
     );
 }
 

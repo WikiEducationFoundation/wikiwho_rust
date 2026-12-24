@@ -36,7 +36,8 @@ pub struct Note {
     pub number: u32,
     /// Everything but the links back to the text,
     pub body: Range<usize>,
-    /// which consists of these elements and pieces of text,
+    /// which consists of these elements and pieces of text (instead of a list,
+    /// there is what its items consist of),
     pub nodes: Vec<Range<usize>>,
     /// and these words.
     pub words: Vec<Word>,
@@ -63,6 +64,8 @@ const SKIPPED: [&str; 12] = [
     "audio", "button", "iframe", "math", "object", "script", "select", "style", "svg", "textarea", "title",
     "video",
 ];
+/// Elements that can contain several things in a note.
+const LISTS: [&str; 7] = ["dd", "dl", "dt", "li", "ol", "p", "ul"];
 /// Classes of elements that do not come from the wikitext around them.
 const SKIPPED_CLASSES: [&str; 5] = ["mw-cite-backlink", "mw-editsection", "navbox", "reference", "toc"];
 
@@ -75,6 +78,8 @@ struct Open<'a> {
     note: Option<usize>,
     /// Is this the body of the note?
     is_body: bool,
+    /// Are the elements in here nodes of the note?
+    has_nodes: bool,
 }
 
 struct Reader<'a> {
@@ -213,8 +218,10 @@ impl<'a> Reader<'a> {
         let length =
             tag[1..].bytes().take_while(|&b| !b.is_ascii_whitespace() && b != b'>' && b != b'/').count();
         let name = &tag[1..1 + length];
+        let parent = self.open.last();
         let (mut skip, mut link, mut note) =
-            self.open.last().map_or((false, None, None), |parent| (parent.skip, parent.link, parent.note));
+            parent.map_or((false, None, None), |parent| (parent.skip, parent.link, parent.note));
+        let list = parent.filter(|parent| parent.has_nodes).and_then(|parent| parent.note);
         let mut is_body = false;
         let is_image = || attribute(tag, "typeof").is_some_and(|kind| kind.contains("mw:File"));
         if !skip && link.is_none() && (name == "a" || is_image()) {
@@ -236,16 +243,19 @@ impl<'a> Reader<'a> {
                     skip = true;
                 }
             }
-            "span" if skip && note.is_some() && has_class(tag, &["reference-text"]) => {
-                (skip, is_body) = (false, true);
+            "span" if skip && has_class(tag, &["reference-text"]) => {
+                // Only the first one is the body.
+                let new = note.map(|note| &mut self.page.notes[note].body).filter(|body| body.start == 0);
+                if let Some(body) = new {
+                    *body = end..end;
+                    (skip, is_body) = (false, true);
+                }
             }
             _ if SKIPPED.contains(&name) => skip = true,
             _ => skip |= has_class(tag, &SKIPPED_CLASSES),
         }
-        if let (true, Some(note)) = (is_body, note) {
-            self.page.notes[note].body = end..end;
-        }
-        let open = Open { name, start, skip, link, note, is_body };
+        let has_nodes = is_body || list.is_some() && list == note && !skip && LISTS.contains(&name);
+        let open = Open { name, start, skip, link, note, is_body, has_nodes };
         if VOID.contains(&name) || tag.ends_with("/>") {
             self.closed(open, end, end);
             return end;
@@ -310,7 +320,9 @@ impl<'a> Reader<'a> {
             let note = &mut self.page.notes[note];
             if element.is_body {
                 note.body.end = start;
-            } else if parent.is_some_and(|parent| parent.is_body) {
+            } else if !element.has_nodes
+                && parent.is_some_and(|parent| parent.has_nodes && parent.note == element.note)
+            {
                 note.nodes.push(element.start..end);
             }
         }
@@ -323,7 +335,7 @@ impl<'a> Reader<'a> {
         if skip {
             return;
         }
-        if let (Some(note), true) = (note, parent.is_some_and(|parent| parent.is_body)) {
+        if let (Some(note), true) = (note, parent.is_some_and(|parent| parent.has_nodes)) {
             self.page.notes[note].nodes.push(start..end);
         }
         self.lowercase(html, start);

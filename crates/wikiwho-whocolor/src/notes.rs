@@ -25,21 +25,23 @@ pub fn pairs<'a>(
     let mut free = vec![true; written.len()];
     let mut found: Vec<Option<usize>> = vec![None; order.len()];
 
-    // Only names are certain.
-    let mut names: HashMap<&str, usize> = HashMap::new();
+    // Names are certain. If nobody has written one, the note comes from a template.
+    // There can be several notes with the same name if there are several lists.
+    let mut names: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, note) in written.iter().enumerate().rev().filter(|(_, note)| !note.name.is_empty()) {
-        names.insert(&note.name, i);
+        names.entry(&note.name).or_default().push(i);
     }
     for (note, found) in order.iter().zip(&mut found) {
-        if let Some(&i) = names.get(note.name.as_str()).filter(|&&i| free[i]) {
-            (*found, free[i]) = (Some(i), false);
+        *found = names.get_mut(note.name.as_str()).and_then(Vec::pop);
+        if let Some(i) = *found {
+            free[i] = false;
         }
     }
 
-    // Then come those that have most in common, the rare words counting most.
-    // Templates add the same words to many notes, like "from the original".
+    // Of the others, those belong together that have most in common, the rare words
+    // counting most. Templates add the same ones to many, like "from the original".
     let mut places: HashMap<u64, Vec<usize>> = HashMap::new();
-    for (i, note) in written.iter().enumerate().filter(|&(i, _)| free[i]) {
+    for (i, note) in written.iter().enumerate().filter(|(_, note)| note.name.is_empty()) {
         for word in note.words.iter().filter(|word| is_word(word.hash)) {
             let places = places.entry(word.hash).or_default();
             if places.last() != Some(&i) {
@@ -49,7 +51,7 @@ pub fn pairs<'a>(
     }
     let mut left: Vec<(usize, Vec<u64>)> = Vec::new();
     let mut frequency: HashMap<u64, usize> = HashMap::new();
-    for (at, note) in order.iter().enumerate().filter(|&(at, _)| found[at].is_none()) {
+    for (at, note) in order.iter().enumerate().filter(|(_, note)| note.name.is_empty()) {
         let mut words: Vec<u64> =
             note.words.iter().map(|word| word.hash).filter(|&word| is_word(word)).collect();
         words.sort_unstable();
@@ -112,9 +114,11 @@ pub fn pairs<'a>(
         };
         let (left, others) = (before.0..next.0, before.1..next.1.max(before.1));
         if !left.is_empty() && others.len() <= left.len() + NEAR {
-            let others: Vec<usize> = others.filter(|&i| free[i] && !written[i].words.is_empty()).collect();
+            let left: Vec<usize> = left.filter(|&at| order[at].name.is_empty()).collect();
+            let is_left = |note: &source::Note| note.name.is_empty() && !note.words.is_empty();
+            let others: Vec<usize> = others.filter(|&i| free[i] && is_left(&written[i])).collect();
             if left.len() == others.len() {
-                for (at, i) in left.zip(others) {
+                for (at, i) in left.into_iter().zip(others) {
                     (found[at], free[i]) = (Some(i), false);
                 }
             }
@@ -130,6 +134,8 @@ struct Piece {
     start: usize,
     end: usize,
     origin: Origin,
+    /// Is it an element with words in it?
+    is_element: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,10 +163,11 @@ pub fn mark(html: &str, page: &Html, shown: &html::Note, written: &source::Note,
     if written.words.iter().all(|word| word.template.is_none()) {
         return crate::mark(page, &shown.words, &written.words, &found, spans);
     }
-    let origin = |index: Option<u32>| match index.map(|i| written.words[i as usize].template) {
-        Some(Some(token)) => Origin::Template(token),
-        Some(None) => Origin::Text,
-        None => Origin::Unknown,
+    // Templates make punctuation themselves. If the same is somewhere in their
+    // parameters, that does not mean anything.
+    let origin = |index: Option<u32>| match index.map(|i| &written.words[i as usize]) {
+        Some(word) if word.template.is_none() || is_word(word.hash) => origin_of(word),
+        _ => Origin::Unknown,
     };
     // Split the note into elements and words of text. After each piece, how many
     // of the written words have we seen?
@@ -172,13 +179,11 @@ pub fn mark(html: &str, page: &Html, shown: &html::Note, written: &source::Note,
         let range = at..at + count;
         at += count;
         let mut add = |start: usize, end: usize, found: &[Option<u32>]| {
-            let origins = found.iter().map(|&index| origin(index));
-            let known = origins.clone().find(|origin| matches!(origin, Origin::Template(_)));
-            let known = known.or_else(|| origins.clone().find(|&origin| origin == Origin::Text));
-            let here = known.unwrap_or(Origin::Unknown);
+            let here = most_likely(found.iter().map(|&index| origin(index)));
             let mut same = found.iter().rev().flatten().filter(|&&index| origin(Some(index)) == here);
             let last = same.next().map(|&i| i as usize + 1);
-            pieces.push(Piece { start, end, origin: here });
+            let is_element = html[start..].starts_with('<') && !found.is_empty();
+            pieces.push(Piece { start, end, origin: here, is_element });
             seen.push(last.or(seen.last().copied()).unwrap_or(0));
         };
         if html[node.clone()].starts_with('<') {
@@ -190,6 +195,14 @@ pub fn mark(html: &str, page: &Html, shown: &html::Note, written: &source::Note,
             }
         }
     }
+    // The first piece from there on whose origin is known.
+    let mut known: Vec<Option<Origin>> = vec![None; pieces.len() + 1];
+    for (i, piece) in pieces.iter().enumerate().rev() {
+        known[i] = Some(piece.origin).filter(|&origin| origin != Origin::Unknown).or(known[i + 1]);
+    }
+    // Are they in the same item, if there is a list?
+    let are_together =
+        |a: &Piece, b: &Piece| html.get(a.end..b.start).is_some_and(|between| !between.contains('<'));
     // Something unknown was probably made by a template, most likely by one that
     // was written there and has not shown up, or else by the one next to it.
     let mut at = 0;
@@ -201,25 +214,41 @@ pub fn mark(html: &str, page: &Html, shown: &html::Note, written: &source::Note,
                 pieces[at].origin = pieces[at - 1].origin;
             }
         }
-        let length = pieces[at..].iter().take_while(|piece| piece.origin == Origin::Unknown).count();
-        if length == 0 {
+        if pieces[at].origin != Origin::Unknown {
             at += 1;
             continue;
         }
+        let mut end = at + 1;
+        while end < pieces.len()
+            && pieces[end].origin == Origin::Unknown
+            && are_together(&pieces[end - 1], &pieces[end])
+        {
+            end += 1;
+        }
         let before = at.checked_sub(1).map(|i| pieces[i].origin);
-        let after = pieces.get(at + length).map(|piece| piece.origin);
+        let after = known[end];
         let from = at.checked_sub(1).map_or(0, |i| seen[i]);
         let next = &written.words[from..written.words.len().min(from + NEAR)];
         let to = next.iter().position(|word| Some(origin_of(word)) == after);
         let between = &next[..to.unwrap_or(next.len())];
-        let hidden = between.iter().map(origin_of).find(|&o| o != Origin::Text && Some(o) != before);
-        let neighbour = [before, after].into_iter().flatten().find(|o| matches!(o, Origin::Template(_)));
-        if let Some(origin) = hidden.or(neighbour) {
-            pieces[at..at + length].iter_mut().for_each(|piece| piece.origin = origin);
+        let mut hidden: Vec<Origin> = between.iter().map(origin_of).collect();
+        hidden.retain(|&origin| origin != Origin::Text && Some(origin) != before);
+        hidden.dedup();
+        let is_first = at == 0 || !are_together(&pieces[at - 1], &pieces[at]);
+        let neighbours = if is_first { [after, before] } else { [before, after] };
+        let neighbour = neighbours.into_iter().flatten().find(|o| matches!(o, Origin::Template(_)));
+        let run = &mut pieces[at..end];
+        // Did each of the hidden ones make one thing, or the first one everything?
+        let one_each = hidden.len() == run.iter().filter(|piece| piece.is_element).count();
+        let mut elements = 0;
+        for piece in run {
+            elements += usize::from(piece.is_element);
+            let which = if one_each { elements.max(1) - 1 } else { 0 };
+            piece.origin = hidden.get(which).copied().or(neighbour).unwrap_or(Origin::Unknown);
         }
-        at += length;
+        at = end;
     }
-    for run in pieces.chunk_by(|a, b| a.origin == b.origin) {
+    for run in pieces.chunk_by(|a, b| a.origin == b.origin && are_together(a, b)) {
         let (start, end) = (run[0].start, run[run.len() - 1].end);
         match run[0].origin {
             Origin::Template(token) => spans.push((start as u32, end as u32, token)),
@@ -231,6 +260,28 @@ pub fn mark(html: &str, page: &Html, shown: &html::Note, written: &source::Note,
             Origin::Unknown => {}
         }
     }
+}
+
+/// Where does something come from that consists of words with these origins?
+/// Single ones can be wrong, because templates write things in another order.
+fn most_likely(origins: impl Iterator<Item = Origin>) -> Origin {
+    let (mut best, mut most) = (Origin::Unknown, 0);
+    let (mut last, mut count) = (Origin::Unknown, 0);
+    for origin in origins {
+        match origin {
+            // The words of a template follow each other.
+            Origin::Template(_) => {
+                count = if origin == last { count + 1 } else { 1 };
+                last = origin;
+                if count > most {
+                    (best, most) = (origin, count);
+                }
+            }
+            Origin::Text if most == 0 => best = origin,
+            Origin::Text | Origin::Unknown => {}
+        }
+    }
+    best
 }
 
 fn origin_of(word: &source::Word) -> Origin {

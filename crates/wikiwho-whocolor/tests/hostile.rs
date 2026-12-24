@@ -80,11 +80,13 @@ fn deep_nesting() {
             "<a href=\"",
             "<b a='",
             "<li id=\"cite_note-1\">",
+            "<li id=\"cite_note-1\"><span class=\"reference-text\">a<ul>",
+            "<li id=\"cite_note-1\"><span class=\"reference-text\">a<b class=\"toc\">",
             "&amp;",
             "<style>",
             "\t",
         ] {
-            scope.spawn(move || check("a [[a]] ", html));
+            scope.spawn(move || check("a [[a]]<ref>{{a}} a</ref> ", html));
         }
     });
 }
@@ -123,11 +125,99 @@ fn many_different_footnotes() {
     }
     check(&text, &html);
 
-    let mut text = String::from("<ref>");
-    let mut html = String::from("<li id=\"cite_note-1\"><span class=\"reference-text\">");
+    // Many templates in one note, and one element with something of each of them.
+    let note = "<li id=\"cite_note-1\"><span class=\"reference-text\">";
+    let (mut text, mut many, mut one) = (String::from("<ref>"), String::from(note), format!("{note}<i>"));
     for i in 0..count {
         text += &format!("{{{{a|b{i}}}}} c{i} ");
-        html += &format!("<i>b{i}</i> x c{i} ");
+        many += &format!("<i>b{i}</i> x c{i} ");
+        one += &format!("b{i} ");
     }
-    check(&(text + "</ref>"), &html);
+    text += "</ref>";
+    check(&text, &many);
+    check(&text, &one);
+}
+
+#[test]
+fn random_markup() {
+    let written = [
+        "a",
+        "b ",
+        "c.",
+        ", ",
+        "\n* ",
+        "{{a|b=",
+        "{{b}}",
+        "{{c|a b}}",
+        "}}",
+        "[[a|",
+        "[[b]]",
+        "]]",
+        "[http://a.b c]",
+        "<ref>",
+        "<ref name=a>",
+        "<ref name=\"b\" />",
+        "</ref>",
+        "''",
+        "<!--",
+        "-->",
+        "&amp;",
+        "<nowiki>",
+        "é",
+    ];
+    let shown = [
+        "a",
+        " b",
+        "c.",
+        ", ",
+        "\n",
+        "é",
+        "&amp;",
+        "<",
+        "<ul>",
+        "<li>",
+        "</li>",
+        "</ul>",
+        "<i>",
+        "</i>",
+        "<b class=\"toc\">",
+        "</b>",
+        "<a href=\"/wiki/B\">",
+        "<a class=\"external\" href=\"http://a.b\">",
+        "</a>",
+        "<link>",
+        "<!-- a -->",
+        "<li id=\"cite_note-1\">",
+        "<li id=\"cite_note-a-2\">",
+        "<span class=\"reference-text\">",
+        "<span>",
+        "</span>",
+        "<cite>a, b.</cite>",
+        "<style>",
+        "</style>",
+    ];
+    let mut state = 1u64;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) as usize % below
+    };
+    for _ in 0..30_000 {
+        let text: String = (0..random(40)).map(|_| written[random(written.len())]).collect();
+        let html: String = (0..random(60)).map(|_| shown[random(shown.len())]).collect();
+        let mut tokens = Vec::new();
+        tokenize(&text, |range| tokens.push(&text[range]));
+        let marked = highlight(&html, &tokens, |_| "7");
+        // Without what was put in, it is the same.
+        let mut pieces = marked.split("<span class=\"editor-token");
+        let mut plain = pieces.next().unwrap_or_default().to_owned();
+        let mut count = 0;
+        for piece in pieces {
+            plain += piece.split_once('>').expect("tags have an end").1;
+            count += 1;
+        }
+        assert_eq!(plain.replace("</span>", ""), html.replace("</span>", ""), "{text:?} makes {marked:?}");
+        assert_eq!(plain.matches("</span>").count(), html.matches("</span>").count() + count);
+    }
 }
