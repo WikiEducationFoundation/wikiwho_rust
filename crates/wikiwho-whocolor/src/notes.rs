@@ -10,6 +10,8 @@ use crate::{Span, matches, source};
 const FREQUENT: usize = 12;
 /// and neither do those in several ones, unless together they have this score.
 const CERTAIN: f32 = 0.5;
+/// Scores that differ by less than this are the same.
+const SLIGHT: f32 = 1e-3;
 /// Do not look further than this for something that is missing.
 const NEAR: usize = 1000;
 
@@ -35,6 +37,7 @@ pub fn pairs<'a>(
     }
 
     // Then come those that have most in common, the rare words counting most.
+    // Templates add the same words to many notes, like "from the original".
     let mut places: HashMap<u64, Vec<usize>> = HashMap::new();
     for (i, note) in written.iter().enumerate().filter(|&(i, _)| free[i]) {
         for word in note.words.iter().filter(|word| is_word(word.hash)) {
@@ -44,25 +47,58 @@ pub fn pairs<'a>(
             }
         }
     }
-    let mut candidates: Vec<(f32, usize, usize)> = Vec::new();
-    let mut scores: HashMap<usize, f32> = HashMap::new();
+    let mut left: Vec<(usize, Vec<u64>)> = Vec::new();
+    let mut frequency: HashMap<u64, usize> = HashMap::new();
     for (at, note) in order.iter().enumerate().filter(|&(at, _)| found[at].is_none()) {
         let mut words: Vec<u64> =
             note.words.iter().map(|word| word.hash).filter(|&word| is_word(word)).collect();
         words.sort_unstable();
         words.dedup();
-        for places in words.iter().filter_map(|word| places.get(word)).filter(|p| p.len() <= FREQUENT) {
-            for &i in places {
-                *scores.entry(i).or_default() += 1.0 / places.len() as f32;
+        for &word in &words {
+            *frequency.entry(word).or_default() += 1;
+        }
+        left.push((at, words));
+    }
+    let mut candidates: Vec<(f32, usize, usize)> = Vec::new();
+    let mut scores: HashMap<usize, f32> = HashMap::new();
+    for (at, words) in left {
+        for word in words {
+            let Some(places) = places.get(&word) else { continue };
+            let count = places.len().max(frequency[&word]);
+            if count <= FREQUENT {
+                for &i in places {
+                    *scores.entry(i).or_default() += 1.0 / count as f32;
+                }
             }
         }
         candidates.extend(scores.drain().filter(|c| c.1 >= CERTAIN).map(|(i, score)| (score, at, i)));
     }
-    // Several notes can be the same. Then the order decides.
     candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then((a.1, a.2).cmp(&(b.1, b.2))));
-    for (_, at, i) in candidates {
+    let mut shown_as: Vec<Option<usize>> = vec![None; written.len()];
+    for &(_, at, i) in &candidates {
         if found[at].is_none() && free[i] {
-            (found[at], free[i]) = (Some(i), false);
+            (found[at], shown_as[i], free[i]) = (Some(i), Some(at), false);
+        }
+    }
+    // Would it be better the other way round? If several notes are the same, the
+    // order decides.
+    let scores: HashMap<(usize, usize), f32> =
+        candidates.iter().map(|&(score, at, i)| ((at, i), score)).collect();
+    let score = |at, i| scores.get(&(at, i)).copied().unwrap_or(f32::NEG_INFINITY);
+    for _ in 0..4 {
+        let mut is_changed = false;
+        for &(there, at, j) in &candidates {
+            let (Some(i), Some(other)) = (found[at], shown_as[j]) else { continue };
+            let gain = there + score(other, i) - score(at, i) - score(other, j);
+            let is_crossed = (at < other) != (i < j);
+            if i != j && (gain > SLIGHT || is_crossed && gain > -SLIGHT) {
+                (found[at], found[other]) = (Some(j), Some(i));
+                (shown_as[i], shown_as[j]) = (Some(other), Some(at));
+                is_changed = true;
+            }
+        }
+        if !is_changed {
+            break;
         }
     }
 
@@ -139,8 +175,10 @@ pub fn mark(html: &str, page: &Html, shown: &html::Note, written: &source::Note,
             let origins = found.iter().map(|&index| origin(index));
             let known = origins.clone().find(|origin| matches!(origin, Origin::Template(_)));
             let known = known.or_else(|| origins.clone().find(|&origin| origin == Origin::Text));
-            let last = found.iter().rev().flatten().next().map(|&i| i as usize + 1);
-            pieces.push(Piece { start, end, origin: known.unwrap_or(Origin::Unknown) });
+            let here = known.unwrap_or(Origin::Unknown);
+            let mut same = found.iter().rev().flatten().filter(|&&index| origin(Some(index)) == here);
+            let last = same.next().map(|&i| i as usize + 1);
+            pieces.push(Piece { start, end, origin: here });
             seen.push(last.or(seen.last().copied()).unwrap_or(0));
         };
         if html[node.clone()].starts_with('<') {

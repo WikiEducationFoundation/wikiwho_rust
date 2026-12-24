@@ -129,6 +129,28 @@ fn footnotes_are_found_in_the_list() {
 }
 
 #[test]
+fn the_same_source_cited_twice() {
+    let list = |first: &str, second: &str| {
+        let note = |n: u32, body: &str| {
+            format!("<li id=\"cite_note-{n}\"><span class=\"reference-text\">{body}</span></li>")
+        };
+        format!("<ol class=\"references\">{}{}</ol>", note(1, first), note(2, second))
+    };
+    let source = "<cite>Doe. Foxes. Archived from the original.</cite>";
+    let doubt = "<sup>[check]</sup>";
+    // "From the original" is what the template writes, so it does not mean the
+    // note with the reason.
+    assert_eq!(
+        marked(
+            "<ref>{{cite web|title=Foxes|last=Doe}}</ref>\
+             <ref>{{cite web|title=Foxes|last=Doe}} {{verify|reason=not from the original}}</ref>",
+            &list(source, &format!("{source} {doubt}")),
+        ),
+        list(&format!("{{{source}|{{{{}}"), &format!("{{{source}|{{{{}} {{{doubt}|{{{{}}")),
+    );
+}
+
+#[test]
 fn captions_in_a_gallery_are_not_mistaken_for_file_names() {
     let text = "<gallery>\nFile:Red fox.jpg|Red fox\nDatei:Fox 2.png\n</gallery>";
     let tokens = tokens(text);
