@@ -13,6 +13,7 @@ use anyhow::{Context, Result, bail, ensure};
 use md5::{Digest, Md5};
 use serde_json::{Value, json};
 use wikiwho_attribute::{Analyzer, Editor, NewRevision, Page, TokenId};
+use wikiwho_mwclient::time;
 
 /// Whether the analyzer is replaced between revisions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,7 +80,7 @@ pub fn revision_from_api(r: &Value) -> Result<Option<NewRevision>> {
         .find_map(|path| r.pointer(path)?.as_str());
     Ok(Some(NewRevision {
         rev_id: r["revid"].as_u64().context("revision without id")?,
-        timestamp: 0,
+        timestamp: r["timestamp"].as_str().and_then(time::parse).unwrap_or_default(),
         editor: Editor {
             user_id: r["userid"].as_u64(),
             name: r["user"].as_str().unwrap_or_default().to_owned(),

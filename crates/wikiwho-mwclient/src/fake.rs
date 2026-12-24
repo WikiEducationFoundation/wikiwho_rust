@@ -71,7 +71,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Wiki {
     /// Listen on a free local port. Returns the URL of the API.
     pub async fn serve(self: &Arc<Self>) -> std::io::Result<String> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        self.serve_at("127.0.0.1:0").await
+    }
+
+    pub async fn serve_at(self: &Arc<Self>, address: &str) -> std::io::Result<String> {
+        let listener = tokio::net::TcpListener::bind(address).await?;
         let url = format!("http://{}/w/api.php", listener.local_addr()?);
         let app = Router::new().route("/w/api.php", get(answer).post(answer)).with_state(self.clone());
         tokio::spawn(async move { axum::serve(listener, app).await });

@@ -17,7 +17,7 @@ fn words_get_the_same_tokens_as_in_the_reference() {
         let marked = page.highlight();
         assert_eq!(remove_spans(&marked), page.html, "{}", page.title);
         let (expected, ours) = (visible(&page.expected), visible(&marked));
-        for (i, j) in matching(&expected, &ours) {
+        for (i, j) in matching(&expected, &ours).unwrap() {
             match (expected[i].token, ours[j].token) {
                 (Some(a), Some(b)) if a == b => same += 1,
                 (Some(_), _) => different += 1,

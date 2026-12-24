@@ -1,0 +1,298 @@
+//! From question to answer.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use axum::body::Bytes;
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use tokio::task::{JoinSet, spawn_blocking};
+use tokio::time::timeout;
+use wikiwho_mwclient::{Client, MAX_REVISIONS, PageRef};
+use wikiwho_storage::Store;
+
+use crate::answers::{self, Properties};
+use crate::cache::Cache;
+use crate::config::Config;
+use crate::http::compress;
+use crate::pages::{Analysis, Error, Found, LONGEST, Pages, Scope, Wiki};
+use crate::question::{Kind, Question, Window};
+
+/// Without a given window, analyse so many revisions of pages that are not
+/// articles.
+const WINDOW: usize = 500;
+/// Of a page that we know, list so many revisions. A few of them may be new.
+const RECENT: usize = 20;
+/// How long an answer is good for if it is about a certain revision,
+const FRESH: Duration = Duration::from_secs(600);
+/// or about whatever is the latest one.
+const FRESH_LATEST: Duration = Duration::from_secs(10);
+
+pub struct App {
+    pub config: Config,
+    http: reqwest::Client,
+    wikis: Cache<String, Arc<Wiki>>,
+    pages: Arc<Pages>,
+    /// What people asked about before.
+    known: Cache<(String, PageRef), ()>,
+    /// Successful answers, compressed, and when they were made.
+    answers: Cache<Question, (Instant, Bytes)>,
+}
+
+pub struct Reply {
+    pub status: StatusCode,
+    /// Compressed JSON.
+    pub body: Bytes,
+    /// Did we have the answer already?
+    pub repeated: bool,
+}
+
+impl Reply {
+    fn new(status: StatusCode, json: &Value) -> Self {
+        Self { status, body: compress(json.to_string().as_bytes()), repeated: false }
+    }
+}
+
+/// What an answer is about.
+struct Subject {
+    wiki: Arc<Wiki>,
+    found: Found,
+    scope: Scope,
+    analysis: Arc<Analysis>,
+    rev_id: u64,
+}
+
+impl Subject {
+    /// The index of the revision, or `None` if it was rejected as vandalism.
+    fn index(&self) -> Result<Option<usize>, Error> {
+        let index = self.analysis.index_of(self.rev_id).ok_or(Error::NoRevision(self.rev_id))?;
+        Ok(Some(index).filter(|&index| self.analysis.page.revisions[index].change.is_some()))
+    }
+}
+
+impl App {
+    pub fn new(config: Config) -> reqwest::Result<Arc<Self>> {
+        let http = reqwest::Client::builder()
+            .user_agent(&config.user_agent)
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(90))
+            .build()?;
+        Ok(Arc::new(Self {
+            http,
+            wikis: Cache::new(1000),
+            pages: Arc::new(Pages::new(Store::new(&config.storage), config.memory)),
+            known: Cache::new(100_000),
+            answers: Cache::new(config.memory),
+            config,
+        }))
+    }
+
+    /// Wait until everything is on disk.
+    pub async fn finish(&self) {
+        self.pages.finish().await;
+    }
+
+    pub async fn answer(&self, question: &Question) -> Reply {
+        let limit = if question.rev_id.is_some() { FRESH } else { FRESH_LATEST };
+        if let Some((_, body)) = self.answers.get(question).filter(|(time, _)| time.elapsed() < limit) {
+            return Reply { status: StatusCode::OK, body, repeated: true };
+        }
+        let result = match (question.kind, &question.page) {
+            (Kind::RevContent(properties), _) => self.rev_content(question, properties).await,
+            (Kind::WhoColor, PageRef::Title(title)) => self.whocolor(question, title).await,
+            (Kind::WhoColor, _) => Err(Error::NoPage),
+        };
+        result.unwrap_or_else(|error| refusal(question, &error))
+    }
+
+    /// Send this, now and if somebody asks again.
+    fn success(&self, question: &Question, body: Bytes) -> Reply {
+        // In addition to the text, there is some overhead.
+        self.answers.insert(question.clone(), (Instant::now(), body.clone()), body.len() + 500);
+        Reply { status: StatusCode::OK, body, repeated: false }
+    }
+
+    async fn rev_content(&self, question: &Question, properties: Properties) -> Result<Reply, Error> {
+        let patience = self.config.data_patience;
+        let Ok(subject) = timeout(patience, self.subject(question, &AtomicU64::new(0))).await else {
+            let message = format!(
+                "Process took more than {} seconds. Requested data will be available soon (Max {} seconds). \
+                 Please try again later.",
+                patience.as_secs(),
+                patience.as_secs() + 60,
+            );
+            return Ok(Reply::new(StatusCode::REQUEST_TIMEOUT, &json!({ "Info": message })));
+        };
+        let subject = subject?;
+        let index = subject.index()?.ok_or(Error::NoRevision(subject.rev_id))?;
+        let body = spawn_blocking(move || {
+            let Subject { found, scope, analysis, .. } = &subject;
+            compress(&answers::rev_content(&found.info, analysis, *scope, index, properties))
+        });
+        Ok(self.success(question, body.await?))
+    }
+
+    async fn whocolor(&self, question: &Question, title: &str) -> Result<Reply, Error> {
+        let rev_id = AtomicU64::new(question.rev_id.unwrap_or(0));
+        let work = async {
+            // MediaWiki needs some time for the HTML, so ask for it right away.
+            let mut rendering = JoinSet::new();
+            let wiki = self.wiki(&question.wiki);
+            let page = question.rev_id.map_or_else(|| question.page.clone(), PageRef::Revision);
+            rendering.spawn(async move { wiki.client.render(&page).await });
+
+            let mut subject = self.subject(question, &rev_id).await?;
+            if subject.index()?.is_none() {
+                return Ok(None);
+            }
+            let rendered = match rendering.join_next().await {
+                Some(rendered) => rendered??,
+                None => None,
+            };
+            let Some(rendered) = rendered else { return Err(Error::NoRevision(subject.rev_id)) };
+            if rendered.rev_id != subject.rev_id {
+                // Somebody was faster than us. Take what we have in HTML.
+                subject.rev_id = rendered.rev_id;
+                rev_id.store(rendered.rev_id, Relaxed);
+                let Subject { wiki, found, scope, .. } = &subject;
+                subject.analysis = self.pages.get(wiki, found, *scope, rendered.rev_id).await?;
+            }
+            let Some(index) = subject.index()? else { return Ok(None) };
+            let title = title.to_owned();
+            let body = spawn_blocking(move || {
+                let Subject { found, scope, analysis, .. } = &subject;
+                compress(&answers::whocolor(&found.info, analysis, *scope, index, &rendered.html, &title))
+            });
+            Ok(Some(body.await?))
+        };
+        let result = timeout(self.config.color_patience, work).await;
+        let rev_id = Some(rev_id.load(Relaxed)).filter(|&id| id != 0);
+        let info = match result {
+            Ok(Ok(Some(body))) => return Ok(self.success(question, body)),
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(None)) => {
+                let rev_id = rev_id.unwrap_or(0);
+                format!("Requested revision ({rev_id}) is detected as vandalism by WikiWho.")
+            }
+            Err(_) => "Requested data is not currently available in WikiWho database. \
+                       It will be available soon."
+                .to_owned(),
+        };
+        let answer = json!({"info": info, "success": false, "rev_id": rev_id, "page_title": title});
+        Ok(Reply::new(StatusCode::OK, &answer))
+    }
+
+    fn wiki(&self, code: &str) -> Arc<Wiki> {
+        let code = code.to_owned();
+        self.wikis.get(&code).unwrap_or_else(|| {
+            let text_requests = self.config.text_requests;
+            let url = self.config.api_url.replace("{lang}", &code);
+            let client = Client::new(self.http.clone(), url, text_requests);
+            let wiki = Arc::new(Wiki { code: code.clone(), client, text_requests });
+            self.wikis.insert(code, wiki.clone(), 1);
+            wiki
+        })
+    }
+
+    /// Find out what the question is about, and analyse the page if necessary.
+    /// Tells the id of the revision as soon as it is known.
+    async fn subject(&self, question: &Question, seen: &AtomicU64) -> Result<Subject, Error> {
+        let wiki = self.wiki(&question.wiki);
+        let found = self.find(&wiki.client, question).await?;
+        let rev_id = question.rev_id.unwrap_or(found.info.latest);
+        seen.store(rev_id, Relaxed);
+        let scope = self.scope(question, &wiki, &found, rev_id);
+        let analysis = self.pages.get(&wiki, &found, scope, rev_id).await?;
+        self.known.insert((question.wiki.clone(), question.page.clone()), (), 1);
+        Ok(Subject { wiki, found, scope, analysis, rev_id })
+    }
+
+    /// Titles are looked up along with the latest revisions. For most pages that
+    /// is all we need to know before fetching texts.
+    async fn find(&self, client: &Client, question: &Question) -> Result<Found, Error> {
+        let page = &question.page;
+        let mut found = None;
+        if !matches!(page, PageRef::Revision(_)) {
+            let known = self.known.get(&(question.wiki.clone(), page.clone())).is_some();
+            let looked_up = client.look_up(page, if known { RECENT } else { MAX_REVISIONS }).await?;
+            found = looked_up.map(|(info, recent)| Found { info, recent });
+        }
+        let Some(rev_id) = question.rev_id else { return found.ok_or(Error::NoPage) };
+        // The revision tells which page is meant. It can be an old one of the
+        // page with this title, or the page can have a new title.
+        if let Some(found) = found.take_if(|found| found.lists(rev_id)) {
+            return Ok(found);
+        }
+        let Some((info, recent)) = client.look_up(&PageRef::Revision(rev_id), 0).await? else {
+            return Err(Error::NoRevision(rev_id));
+        };
+        Ok(found.filter(|found| found.info == info).unwrap_or(Found { info, recent }))
+    }
+
+    fn scope(&self, question: &Question, wiki: &Wiki, found: &Found, rev_id: u64) -> Scope {
+        let size = match (question.window, found.info.namespace) {
+            (None, 0) => return Scope::Stored,
+            (Some(Window::Full), _) => return Scope::Full,
+            (Some(Window::Revisions(size)), _) => size,
+            (None, _) => WINDOW,
+        };
+        let latest = &found.recent.revisions[..size.min(found.recent.revisions.len())];
+        let is_recent = rev_id == found.info.latest || latest.iter().any(|revision| revision.id == rev_id);
+        if is_recent || self.pages.has(wiki, found.info.id, Scope::Latest(size), rev_id) {
+            Scope::Latest(size)
+        } else {
+            Scope::Until(size, rev_id)
+        }
+    }
+}
+
+/// Tell why there is no answer, in the words of the original.
+fn refusal(question: &Question, error: &Error) -> Reply {
+    let page = match &question.page {
+        PageRef::Title(title) => title.clone(),
+        PageRef::Id(id) | PageRef::Revision(id) => id.to_string(),
+    };
+    let is_whocolor = question.kind == Kind::WhoColor;
+    let (status, message) = match error {
+        Error::NoPage => (
+            StatusCode::BAD_REQUEST,
+            format!(
+                "The article ({page}) you are trying to request does not exist in {} Wikipedia.",
+                question.wiki
+            ),
+        ),
+        Error::NoRevision(id) if is_whocolor => (
+            StatusCode::BAD_REQUEST,
+            format!("The revision ({id}) you are trying to request does not exist!"),
+        ),
+        Error::NoRevision(id) => {
+            (StatusCode::BAD_REQUEST, format!("Revision ID ({id}) does not exist or is spam or deleted!"))
+        }
+        Error::TooLong => (
+            StatusCode::BAD_REQUEST,
+            format!("The article ({page}) has more than {LONGEST} revisions. Please choose a window."),
+        ),
+        Error::MediaWiki(error) => {
+            let message = match &**error {
+                wikiwho_mwclient::Error::Status(StatusCode::TOO_MANY_REQUESTS) => {
+                    "Wikipedia API rate limit reached. Please try again later.".to_owned()
+                }
+                wikiwho_mwclient::Error::Api { code, info } => {
+                    format!("Wikipedia API returned the following error:{code}: {info}")
+                }
+                _ => "HTTP Response error from Wikipedia! Please try again later.".to_owned(),
+            };
+            (StatusCode::SERVICE_UNAVAILABLE, message)
+        }
+        Error::Bug(_) => (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong on our side.".to_owned()),
+    };
+    let json = if is_whocolor {
+        // As text, because that is how the original got it.
+        let rev_id = question.rev_id.map(|id| id.to_string());
+        json!({"error": message, "success": false, "rev_id": rev_id, "page_title": page})
+    } else {
+        json!({ "Error": message })
+    };
+    Reply::new(status, &json)
+}

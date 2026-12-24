@@ -5,31 +5,27 @@ rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "HTTP service for the rewritten wikiwho-api. Serves the wire format documented in API.md atop the storage layer."
+description = "WikiWho over HTTP: who wrote what on a wiki page, as data and as colored HTML."
 
 [dependencies]
 anyhow = { workspace = true }
-axum = "0.8"
-html5ever = "0.39"
-markup5ever_rcdom = "0.39"
+axum = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+futures-util = { version = "0.3", default-features = false }
 md-5 = { workspace = true }
-regex = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true }
-tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace"] }
+tokio = { workspace = true, features = ["net", "signal"] }
+tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wikiwho-attribute = { path = "../wikiwho-attribute" }
 wikiwho-mwclient = { path = "../wikiwho-mwclient" }
 wikiwho-storage = { path = "../wikiwho-storage" }
+wikiwho-whocolor = { path = "../wikiwho-whocolor" }
 
 [dev-dependencies]
-reqwest = { workspace = true }
 tempfile = "3"
-
-[[bin]]
-name = "wikiwho-server"
-path = "src/bin/wikiwho_server.rs"
+wikiwho-mwclient = { path = "../wikiwho-mwclient", features = ["fake"] }

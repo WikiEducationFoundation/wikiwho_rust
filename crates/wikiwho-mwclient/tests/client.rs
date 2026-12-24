@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use wikiwho_attribute::Editor;
 use wikiwho_mwclient::fake::{Page, Revision, Wiki};
-use wikiwho_mwclient::{Client, Order, PageInfo, PageRef};
+use wikiwho_mwclient::{Client, Error, Order, PageInfo, PageRef};
 
 fn title(title: &str) -> PageRef {
     PageRef::Title(title.to_owned())
@@ -83,7 +83,7 @@ async fn whole_histories_in_either_order() {
             assert_eq!(r.editor, editor);
             assert_eq!(r.timestamp, 1_700_000_000 + i as i64);
             assert_eq!(r.minor_with_comment, i.is_multiple_of(4));
-            assert_eq!(r.sha1.is_none(), hidden);
+            assert_eq!((r.sha1.is_none(), r.hidden), (hidden, hidden));
         }
     }
 }
@@ -91,11 +91,35 @@ async fn whole_histories_in_either_order() {
 #[tokio::test]
 async fn texts_arrive_even_if_answers_are_cut_short() {
     let (wiki, client) = wiki().await;
-    let ids: Vec<u64> = (100..180).chain([9999]).collect();
+    let ids: Vec<u64> = (100..180).collect();
     let texts = client.texts(&ids).await.unwrap();
     assert!(wiki.take_log().len() > 3);
-    assert_eq!(texts.len(), 79, "all but the hidden one and the one that does not exist");
-    assert!(texts.iter().all(|(id, text)| text.starts_with(&format!("text {} ", id - 100))));
+    assert_eq!(texts.len(), 80);
+    for (id, text) in texts {
+        match text {
+            Some(text) => assert!(text.starts_with(&format!("text {} ", id - 100))),
+            None => assert_eq!(id, 107, "only one is hidden"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn unknown_revisions_are_not_taken_for_hidden_ones() {
+    let (wiki, client) = wiki().await;
+    assert!(matches!(client.texts(&[100, 9999]).await, Err(Error::Nonsense(_))));
+    // Sometimes it takes a while until all servers know a revision.
+    wiki.take_log();
+    let edit = async {
+        let mut requests = 0;
+        while requests < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            requests += wiki.take_log().len();
+        }
+        let revision = Revision { id: 9999, text: Some("late".to_owned()), ..Default::default() };
+        wiki.edit(5, |page| page.revisions.push(revision));
+    };
+    let (texts, ()) = tokio::join!(client.texts(&[100, 9999]), edit);
+    assert_eq!(texts.unwrap()[&9999].as_deref(), Some("late"));
 }
 
 #[tokio::test]

@@ -80,8 +80,12 @@ pub fn visible(html: &str) -> Vec<Word> {
     words
 }
 
-/// Pairs of equal words, by Myers' algorithm. The texts should be similar.
-pub fn matching(a: &[Word], b: &[Word]) -> Vec<(usize, usize)> {
+/// More edits than this would take too much memory.
+const MOST_EDITS: isize = 8000;
+
+/// Pairs of equal words, by Myers' algorithm. `None` if the texts are too
+/// different.
+pub fn matching(a: &[Word], b: &[Word]) -> Option<Vec<(usize, usize)>> {
     let (rows, columns) = (a.len() as isize, b.len() as isize);
     let same = |x: isize, y: isize| a[x as usize].text == b[y as usize].text;
     // How far we get on each diagonal `x - y` with a number of edits.
@@ -93,6 +97,9 @@ pub fn matching(a: &[Word], b: &[Word]) -> Vec<(usize, usize)> {
     };
     let mut history: Vec<Vec<isize>> = Vec::new();
     'search: for edits in 0..=rows + columns {
+        if edits > MOST_EDITS {
+            return None;
+        }
         history.push(ends[(middle - edits - 1) as usize..=(middle + edits + 1) as usize].to_vec());
         for k in (-edits..=edits).step_by(2) {
             let from = previous(&ends, -middle, k, edits);
@@ -120,5 +127,5 @@ pub fn matching(a: &[Word], b: &[Word]) -> Vec<(usize, usize)> {
     }
     pairs.reverse();
     debug_assert!(pairs.iter().all(|&(x, y)| a[x].text == b[y].text));
-    pairs
+    Some(pairs)
 }

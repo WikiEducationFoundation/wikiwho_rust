@@ -34,7 +34,7 @@ pub enum Error {
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Ways to refer to a page.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum PageRef {
     /// Redirects are followed.
     Title(String),
@@ -70,8 +70,10 @@ pub struct RevisionInfo {
     pub minor_with_comment: bool,
     /// In bytes.
     pub size: usize,
-    /// `None` if the text is not public.
+    /// The same for all revisions with the same text. MediaWiki may not know.
     pub sha1: Option<String>,
+    /// The text is not public.
+    pub hidden: bool,
 }
 
 /// A part of the history of a page.
@@ -183,11 +185,12 @@ impl Client {
         Ok(Listing { revisions: revisions.map(RawRevision::info).collect::<Result<_>>()?, next })
     }
 
-    /// The texts of any revisions. Leaves out those which are not public.
-    pub async fn texts(&self, rev_ids: &[u64]) -> Result<HashMap<u64, String>> {
+    /// The texts of some revisions; `None` for those which are not public.
+    pub async fn texts(&self, rev_ids: &[u64]) -> Result<HashMap<u64, Option<String>>> {
         let _permit = self.text_requests.acquire().await;
         let mut texts = HashMap::with_capacity(rev_ids.len());
         let mut missing = rev_ids.to_vec();
+        let mut pause = Duration::from_millis(500);
         while !missing.is_empty() {
             let some = &missing[..missing.len().min(MAX_TEXTS)];
             let ids = some.iter().map(u64::to_string).collect::<Vec<_>>().join("|");
@@ -196,17 +199,19 @@ impl Client {
             let answer = self.query(&query, Patience::Much).await?;
             // An answer that would get too large ends early.
             let complete = answer.next().is_none();
-            let mut seen: Vec<u64> = if complete { some.to_vec() } else { Vec::new() };
             for revision in answer.query.pages.into_iter().flat_map(|page| page.revisions) {
-                seen.push(revision.revid);
-                if let Some(text) = revision.slots.main.content {
-                    texts.insert(revision.revid, text);
-                }
+                texts.insert(revision.revid, revision.slots.main.content);
             }
             let before = missing.len();
-            missing.retain(|id| !seen.contains(id));
-            if missing.len() == before {
-                return Err(Error::Nonsense(format!("none of the revisions {ids}")));
+            missing.retain(|id| !texts.contains_key(id));
+            if complete && before - missing.len() < before.min(MAX_TEXTS) || missing.len() == before {
+                // There are many copies of the database, and we got one that has
+                // not heard of these revisions yet. Or they were just deleted.
+                if pause > Duration::from_secs(4) {
+                    return Err(Error::Nonsense(format!("no revisions {missing:?}")));
+                }
+                tokio::time::sleep(pause).await;
+                pause *= 2;
             }
         }
         Ok(texts)
@@ -374,7 +379,10 @@ struct RawRevision {
     comment: String,
     #[serde(default)]
     size: usize,
-    sha1: Option<String>,
+    #[serde(default)]
+    sha1: String,
+    #[serde(default)]
+    sha1hidden: bool,
     #[serde(default)]
     slots: RawSlots,
 }
@@ -411,7 +419,8 @@ impl RawRevision {
             editor: Editor { user_id: self.userid, name: self.user.clone() },
             minor_with_comment: self.minor && !self.comment.is_empty(),
             size: self.size,
-            sha1: self.sha1.clone(),
+            sha1: Some(self.sha1.clone()).filter(|sha1| !sha1.is_empty()),
+            hidden: self.sha1hidden,
         })
     }
 }

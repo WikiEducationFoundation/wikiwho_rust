@@ -281,15 +281,19 @@ fn roles(tokens: &[&str]) -> Vec<Role> {
 
 /// Hide `File:X.jpg|` in a gallery. The first word depends on the language.
 fn names_of_files(tokens: &[&str], roles: &mut [Role]) {
-    let mut from = 0;
-    for (i, dot) in tokens.windows(2).enumerate() {
-        if dot[0] == "." && EXTENSIONS.contains(&dot[1]) {
-            let end = i + 2 + usize::from(tokens.get(i + 2) == Some(&"|"));
-            // No name has a colon inside.
-            if let Some(colon) = tokens[from..i].iter().rposition(|&token| token == ":").filter(|&n| n > 0) {
-                roles[from + colon - 1..end].fill(Role::Hidden);
-                from = end;
+    let mut colon = None;
+    for (i, &token) in tokens.iter().enumerate() {
+        let next = |n: usize| tokens.get(i + n).copied().unwrap_or_default();
+        match token {
+            // Not possible in a name.
+            "[" | "]" | "[[" | "]]" | "{" | "}" | "{{" | "}}" | "<" | ">" | "|" | "#" | "-->" => colon = None,
+            ":" => colon = (i > 0 && next(1) != "/").then_some(i),
+            "." if EXTENSIONS.contains(&next(1)) => {
+                if let Some(colon) = colon.take() {
+                    roles[colon - 1..i + 2 + usize::from(next(2) == "|")].fill(Role::Hidden);
+                }
             }
+            _ => {}
         }
     }
 }

@@ -11,7 +11,9 @@ description = "Checks that wikiwho-attribute gives the same result as the Python
 anyhow = { workspace = true }
 md-5 = { workspace = true }
 serde_json = { workspace = true }
+tokio = { workspace = true }
 wikiwho-attribute = { path = "../wikiwho-attribute" }
+wikiwho-mwclient = { path = "../wikiwho-mwclient", features = ["fake"] }
 wikiwho-storage = { path = "../wikiwho-storage" }
 wikiwho-whocolor = { path = "../wikiwho-whocolor" }
 zstd = "0.13"

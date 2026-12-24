@@ -136,6 +136,19 @@ fn captions_in_a_gallery_are_not_mistaken_for_file_names() {
     let html = highlight("<ul class=\"gallery\"><li>Red fox</li><li></li></ul>", &tokens, |_| "7");
     let second = tokens.iter().rposition(|&token| token == "red").unwrap();
     assert!(html.contains(&format!("id=\"token-{second}\">Red<")), "{html}");
+    // Names do not need a prefix, and there can be other files.
+    let link = |text| format!("<a class=\"external text\" href=\"https://a.org/b.pdf\">{text}</a>");
+    assert_eq!(
+        marked(
+            "<gallery>\nA.jpg|One ([https://a.org/b.pdf two])\nB.jpg|Three ([https://a.org/b.pdf four])\n</gallery>",
+            &format!("<li>One ({})</li><li>Three ({})</li>", link("two"), link("four")),
+        ),
+        format!(
+            "<li>{{One|one}}{{ (|(}}{{{}|[}}{{)|)}}</li><li>{{Three|three}}{{ (|(}}{{{}|[}}{{)|)}}</li>",
+            link("two"),
+            link("four")
+        ),
+    );
 }
 
 #[test]

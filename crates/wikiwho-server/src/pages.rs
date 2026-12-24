@@ -1,0 +1,436 @@
+//! Analysed pages, kept up to date.
+//!
+//! When somebody asks for a revision that we do not know, a job is started that
+//! fetches and analyses everything up to there. It goes on even if nobody waits
+//! for it any longer, and there is only one at a time for each page.
+
+use std::collections::{HashMap, VecDeque};
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+
+use futures_util::StreamExt;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::{JoinError, spawn_blocking};
+use tracing::{info, warn};
+use wikiwho_attribute::{Analyzer, Editor, Lists, NewRevision, Page};
+use wikiwho_mwclient::{Client, Listing, Order, PageInfo, RevisionInfo};
+use wikiwho_storage::Store;
+
+use crate::cache::{Cache, lock};
+use crate::supply::{self, Rest, Source, supply};
+
+/// Jobs that run at the same time. Some need a lot of memory.
+const JOBS: usize = 32;
+/// `window=full` is refused for pages with more revisions than this.
+pub const LONGEST: usize = 10_000;
+
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum Error {
+    #[error("there is no such page")]
+    NoPage,
+    #[error("there is no revision {0} of this page")]
+    NoRevision(u64),
+    #[error("the page has more than {LONGEST} revisions")]
+    TooLong,
+    #[error(transparent)]
+    MediaWiki(Arc<wikiwho_mwclient::Error>),
+    #[error("something went wrong here: {0}")]
+    Bug(Arc<JoinError>),
+}
+
+impl From<wikiwho_mwclient::Error> for Error {
+    fn from(error: wikiwho_mwclient::Error) -> Self {
+        Self::MediaWiki(Arc::new(error))
+    }
+}
+
+impl From<JoinError> for Error {
+    fn from(error: JoinError) -> Self {
+        Self::Bug(Arc::new(error))
+    }
+}
+
+pub struct Wiki {
+    /// The language, for Wikipedia.
+    pub code: String,
+    pub client: Client,
+    pub text_requests: usize,
+}
+
+/// A page that somebody asked for.
+#[derive(Debug, Clone)]
+pub struct Found {
+    pub info: PageInfo,
+    /// The latest revisions, newest first, if we got them along the way.
+    pub recent: Listing,
+}
+
+impl Found {
+    /// Is this certainly a revision of the page?
+    pub fn lists(&self, rev_id: u64) -> bool {
+        self.info.latest == rev_id || self.recent.revisions.iter().any(|revision| revision.id == rev_id)
+    }
+}
+
+/// Which revisions to analyse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Scope {
+    /// All, and keep the result on disk.
+    Stored,
+    /// All, but only if there are not too many.
+    Full,
+    /// So many of the latest ones, and whatever is added later.
+    Latest(usize),
+    /// So many, of which the last one has this id.
+    Until(usize, u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    wiki: String,
+    page_id: u64,
+    scope: Scope,
+}
+
+pub struct Analysis {
+    pub page: Page,
+    /// The last revision that we know of, even if its text is not public.
+    pub latest: u64,
+    /// Does this begin with the first revision of the page? If not, the text of
+    /// the first revision that we have is by unknown editors.
+    pub complete: bool,
+}
+
+impl Analysis {
+    fn stored(page: Page) -> Option<Self> {
+        Some(Self { latest: page.revisions.last()?.rev_id, page, complete: true })
+    }
+
+    pub fn index_of(&self, rev_id: u64) -> Option<usize> {
+        self.page.revisions.iter().rposition(|revision| revision.rev_id == rev_id)
+    }
+
+    fn covers(&self, rev_id: u64) -> bool {
+        self.latest == rev_id || self.index_of(rev_id).is_some()
+    }
+
+    /// Roughly, in bytes.
+    fn size(&self) -> usize {
+        let lists = |lists: &Lists| 4 * (lists.len() + lists.total());
+        let page = &self.page;
+        page.tokens.total()
+            + 4 * page.tokens.len()
+            + lists(&page.sentences)
+            + lists(&page.paragraphs)
+            + 100 * (page.revisions.len() + page.editors.len() + 1)
+    }
+}
+
+type Outcome = Result<Arc<Analysis>, Error>;
+
+pub struct Pages {
+    store: Store,
+    memory: Cache<Key, Arc<Analysis>>,
+    /// Where to learn about the outcome of the running jobs.
+    jobs: Mutex<HashMap<Key, watch::Receiver<Option<Outcome>>>>,
+    limit: Semaphore,
+    /// Files are written one after the other.
+    writing: tokio::sync::Mutex<()>,
+}
+
+impl Pages {
+    /// `memory` is in bytes.
+    pub fn new(store: Store, memory: usize) -> Self {
+        Self {
+            store,
+            memory: Cache::new(memory),
+            jobs: Mutex::default(),
+            limit: Semaphore::new(JOBS),
+            writing: Default::default(),
+        }
+    }
+
+    /// Is there an analysis in memory that includes this revision?
+    pub fn has(&self, wiki: &Wiki, page_id: u64, scope: Scope, rev_id: u64) -> bool {
+        let key = Key { wiki: wiki.code.clone(), page_id, scope };
+        self.memory.get(&key).is_some_and(|analysis| analysis.covers(rev_id))
+    }
+
+    /// The analysis of a page that includes the revision `wanted`.
+    pub async fn get(
+        self: &Arc<Self>,
+        wiki: &Arc<Wiki>,
+        found: &Found,
+        scope: Scope,
+        wanted: u64,
+    ) -> Outcome {
+        let key = Key { wiki: wiki.code.clone(), page_id: found.info.id, scope };
+        if let Some(known) = self.memory.get(&key).filter(|known| known.covers(wanted)) {
+            return Ok(known);
+        }
+        loop {
+            // A running job may not know about the latest revision yet, but one
+            // that we start does.
+            let (mut job, ours) = self.job(wiki, &key, found, wanted);
+            let outcome = match job.wait_for(Option::is_some).await {
+                Ok(outcome) => outcome.clone(),
+                Err(_) => None,
+            };
+            match outcome {
+                Some(Ok(analysis)) if analysis.covers(wanted) => return Ok(analysis),
+                Some(Err(error)) => return Err(error),
+                _ if ours => return Err(Error::NoRevision(wanted)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Wait until everything is on disk.
+    pub async fn finish(&self) {
+        let _all = self.writing.lock().await;
+    }
+
+    /// The running job for a page, or else a new one, and whether it is new.
+    fn job(
+        self: &Arc<Self>,
+        wiki: &Arc<Wiki>,
+        key: &Key,
+        found: &Found,
+        wanted: u64,
+    ) -> (watch::Receiver<Option<Outcome>>, bool) {
+        let mut jobs = lock(&self.jobs);
+        if let Some(job) = jobs.get(key) {
+            return (job.clone(), false);
+        }
+        let (sender, receiver) = watch::channel(None);
+        jobs.insert(key.clone(), receiver.clone());
+        let work = self.clone().update(wiki.clone(), key.clone(), found.clone(), wanted);
+        let (this, key) = (self.clone(), key.clone());
+        tokio::spawn(async move {
+            // In a task of its own, so that we also get here if it panics.
+            let outcome = tokio::spawn(work).await.unwrap_or_else(|error| Err(error.into()));
+            if let Err(error) = &outcome {
+                warn!("{} {} {:?}: {error}", key.wiki, key.page_id, key.scope);
+            }
+            lock(&this.jobs).remove(&key);
+            sender.send_replace(Some(outcome));
+        });
+        (receiver, true)
+    }
+
+    async fn update(self: Arc<Self>, wiki: Arc<Wiki>, key: Key, found: Found, wanted: u64) -> Outcome {
+        let _permit = self.limit.acquire().await;
+        let known = match self.memory.get(&key) {
+            None if key.scope == Scope::Stored => self.load(&key).await,
+            known => known,
+        };
+        if let Some(known) = known.as_ref().filter(|known| known.covers(wanted)) {
+            self.memory.insert(key, known.clone(), known.size());
+            return Ok(known.clone());
+        }
+
+        let start = std::time::Instant::now();
+        let plan = Plan::new(&wiki.client, &key, found, known).await?;
+        let mut batches = pin!(supply(wiki, key.page_id, plan.listed, plan.rest));
+        let mut work = spawn_blocking(move || Work::new(plan.known.as_deref(), plan.complete)).await?;
+        let mut failure = None;
+        while let Some(batch) = batches.next().await {
+            match batch {
+                Ok(batch) => work = spawn_blocking(move || work.add(batch)).await?,
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        // Even if we could not get everything, the next job can go on from here.
+        let added = work.added;
+        let analysis = Arc::new(work.done());
+        if added > 0 {
+            info!(
+                "{} {} {:?}: analysed {added} revisions in {:?}",
+                key.wiki,
+                key.page_id,
+                key.scope,
+                start.elapsed()
+            );
+            self.memory.insert(key.clone(), analysis.clone(), analysis.size());
+            if key.scope == Scope::Stored {
+                self.save(key, analysis.clone());
+            }
+        }
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(analysis),
+        }
+    }
+
+    async fn load(self: &Arc<Self>, key: &Key) -> Option<Arc<Analysis>> {
+        let (this, wiki, page_id) = (self.clone(), key.wiki.clone(), key.page_id);
+        match spawn_blocking(move || this.store.load(&wiki, page_id)).await {
+            Ok(Ok(page)) => page.and_then(Analysis::stored).map(Arc::new),
+            // Then we need to start from scratch.
+            Ok(Err(error)) => {
+                warn!("cannot read {error}");
+                None
+            }
+            Err(error) => {
+                warn!("cannot read page {page_id}: {error}");
+                None
+            }
+        }
+    }
+
+    fn save(self: &Arc<Self>, key: Key, analysis: Arc<Analysis>) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            let _guard = this.writing.lock().await;
+            // It may have grown while we were waiting.
+            let analysis = this.memory.get(&key).unwrap_or(analysis);
+            let that = this.clone();
+            match spawn_blocking(move || that.store.save(&key.wiki, key.page_id, &analysis.page)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => warn!("cannot write {error}"),
+                Err(error) => warn!("cannot write: {error}"),
+            }
+        });
+    }
+}
+
+/// How to bring an analysis up to date.
+struct Plan {
+    /// What to add to.
+    known: Option<Arc<Analysis>>,
+    complete: bool,
+    /// The revisions to add first,
+    listed: Vec<RevisionInfo>,
+    /// and then.
+    rest: Option<Rest>,
+}
+
+impl Plan {
+    async fn new(
+        client: &Client,
+        key: &Key,
+        found: Found,
+        known: Option<Arc<Analysis>>,
+    ) -> Result<Self, Error> {
+        let mut recent = found.recent;
+        if let Some(known) = known {
+            if let Some(plan) = Self::continued(client, key.page_id, &recent, known).await? {
+                return Ok(plan);
+            }
+            info!("{} {}: the history has changed", key.wiki, key.page_id);
+        }
+        let (limit, until) = match key.scope {
+            Scope::Stored if recent.next.is_none() && !recent.revisions.is_empty() => (usize::MAX, None),
+            Scope::Stored => {
+                // Start analysing before we have listed everything.
+                return Ok(Self {
+                    known: None,
+                    complete: true,
+                    listed: Vec::new(),
+                    rest: Some(Rest::default()),
+                });
+            }
+            Scope::Full => (LONGEST, None),
+            Scope::Latest(limit) => (limit, None),
+            Scope::Until(limit, until) => (limit, Some(until)),
+        };
+        if until.is_some() || recent.revisions.is_empty() {
+            recent = client.history(key.page_id, Order::NewestFirst, until, None).await?;
+        }
+        let Listing { revisions: mut listed, mut next } = recent;
+        while listed.len() < limit
+            && let Some(from) = next
+        {
+            let mut more = client.history(key.page_id, Order::NewestFirst, until, Some(&from)).await?;
+            listed.append(&mut more.revisions);
+            next = more.next;
+        }
+        let complete = next.is_none() && listed.len() <= limit;
+        if key.scope == Scope::Full && !complete {
+            return Err(Error::TooLong);
+        }
+        listed.truncate(limit);
+        listed.reverse();
+        Ok(Self { known: None, complete, listed, rest: None })
+    }
+
+    /// Only add what is new. Not possible if somebody removed the last revision
+    /// that we know of.
+    async fn continued(
+        client: &Client,
+        page_id: u64,
+        recent: &Listing,
+        known: Arc<Analysis>,
+    ) -> Result<Option<Self>, Error> {
+        let from = known.latest;
+        let position = |revisions: &[RevisionInfo]| revisions.iter().position(|r| r.id == from);
+        let (listed, rest) = if let Some(at) = position(&recent.revisions) {
+            (recent.revisions[..at].iter().rev().cloned().collect(), None)
+        } else {
+            let mut listing = match client.history(page_id, Order::OldestFirst, Some(from), None).await {
+                Err(wikiwho_mwclient::Error::Api { code, .. }) if code == "badid" => return Ok(None),
+                listing => listing?,
+            };
+            // Others from the same second can come before.
+            let Some(at) = position(&listing.revisions) else { return Ok(None) };
+            let rest = listing.next.map(|next| Rest { from: Some(from), next: Some(next) });
+            (listing.revisions.split_off(at + 1), rest)
+        };
+        Ok(Some(Self { complete: known.complete, known: Some(known), listed, rest }))
+    }
+}
+
+/// An analysis in progress.
+struct Work {
+    analyzer: Analyzer,
+    /// Of the last few revisions.
+    texts: VecDeque<(u64, Option<String>)>,
+    latest: u64,
+    complete: bool,
+    /// Number of revisions, including those we could not see.
+    added: usize,
+}
+
+impl Work {
+    fn new(known: Option<&Analysis>, complete: bool) -> Self {
+        let (analyzer, latest) = match known {
+            Some(known) => (Analyzer::resume(known.page.clone()), known.latest),
+            None => (Analyzer::new(), 0),
+        };
+        Self { analyzer, texts: VecDeque::new(), latest, complete, added: 0 }
+    }
+
+    fn add(mut self, batch: Vec<supply::Revision>) -> Self {
+        for supply::Revision { info, source, text } in batch {
+            let text = match source {
+                Source::MediaWiki => text,
+                Source::Earlier(id) => {
+                    self.texts.iter().rev().find(|(other, _)| *other == id).and_then(|(_, text)| text.clone())
+                }
+                Source::Nowhere => None,
+            };
+            if let Some(text) = text.clone() {
+                let RevisionInfo { id: rev_id, timestamp, mut editor, minor_with_comment, .. } = info;
+                if !self.complete && self.analyzer.page().revisions.is_empty() {
+                    // This is the work of everybody who came before.
+                    editor = Editor::default();
+                }
+                self.analyzer.push(NewRevision { rev_id, timestamp, editor, minor_with_comment, text });
+            }
+            self.texts.push_back((info.id, text));
+            if self.texts.len() > supply::KEPT {
+                self.texts.pop_front();
+            }
+            self.latest = info.id;
+            self.added += 1;
+        }
+        self
+    }
+
+    fn done(self) -> Analysis {
+        Analysis { page: self.analyzer.into_page(), latest: self.latest, complete: self.complete }
+    }
+}

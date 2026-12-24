@@ -6,6 +6,8 @@
 //! know about a page: which revision introduced a token follows from its number,
 //! and when it was removed and brought back from the revisions it is part of.
 
+use std::fmt;
+
 pub type TokenId = u32;
 pub type SentenceId = u32;
 pub type ParagraphId = u32;
@@ -104,6 +106,18 @@ pub struct Editor {
     /// Zero for anonymous editors, `None` if unknown.
     pub user_id: Option<u64>,
     pub name: String,
+}
+
+/// The way WikiWho refers to editors: by their user id, or if there is none by
+/// `0|` and their name.
+impl fmt::Display for Editor {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.user_id {
+            Some(0) => write!(f, "0|{}", self.name),
+            Some(id) => write!(f, "{id}"),
+            None => Ok(()),
+        }
+    }
 }
 
 /// An analysed revision.

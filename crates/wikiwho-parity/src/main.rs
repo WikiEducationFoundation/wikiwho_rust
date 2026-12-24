@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use wikiwho_attribute::{Analyzer, Editor, NewRevision};
+use wikiwho_mwclient::fake;
 use wikiwho_parity::markup::{Page, matching, visible};
 use wikiwho_parity::{Dump, Random, Resume, digest, read_history};
 
@@ -20,7 +21,10 @@ usage: wikiwho-parity real DUMPS HISTORY.json...
        wikiwho-parity markup [--show N] FILE.jsonl...
            compare with pages marked up by scripts/reference_highlight.py
        wikiwho-parity ids [--resume]
-           print token ids for histories on standard input, for scripts";
+           print token ids for histories on standard input, for scripts
+       wikiwho-parity wiki ADDRESS MILLISECONDS HISTORY.json...
+           imitate a wiki with these pages, both as articles and in the User
+           namespace; each request takes so long";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,8 +36,15 @@ fn main() -> Result<()> {
         ["markup", ref files @ ..] => markup(files, 0),
         ["ids"] => ids(Resume::Never),
         ["ids", "--resume"] => ids(Resume::Every(1)),
+        ["wiki", address, delay, ref histories @ ..] => wiki(address, delay.parse()?, histories),
         _ => bail!(USAGE),
     }
+}
+
+/// `sandbox` for `/some/where/sandbox_revisions.json`.
+fn name(path: &str) -> Result<&str> {
+    let name = Path::new(path).file_stem().and_then(|name| name.to_str()).context("file name")?;
+    Ok(name.trim_end_matches("_revisions"))
 }
 
 fn real(dumps: &str, histories: &[&str]) -> Result<()> {
@@ -44,8 +55,7 @@ fn real(dumps: &str, histories: &[&str]) -> Result<()> {
     let (mut revisions, mut tokens) = ((0, 0), (0, 0));
     let (mut time, mut theirs, mut bytes) = (Duration::ZERO, 0.0, 0);
     for path in histories {
-        let name = Path::new(path).file_stem().and_then(|s| s.to_str()).context("file name")?;
-        let name = name.trim_end_matches("_revisions");
+        let name = name(path)?;
         let dump = std::fs::read_to_string(Path::new(dumps).join(format!("{name}.oracle.tsv")))
             .with_context(|| format!("no dump of {name}"))?;
         let dump = Dump::parse(&dump)?;
@@ -172,7 +182,11 @@ fn markup(files: &[&str], show: usize) -> Result<()> {
             // words, same, missing, wrong, more
             let mut counts = [theirs.len(), 0, 0, 0, 0];
             let mut shown = [0; 5];
-            for (x, y) in matching(&theirs, &ours) {
+            let Some(pairs) = matching(&theirs, &ours) else {
+                println!("{:44} too different to compare", page.title);
+                continue;
+            };
+            for (x, y) in pairs {
                 let kind = match (theirs[x].token, ours[y].token) {
                     (Some(a), Some(b)) if a == b => 1,
                     (Some(_), None) => 2,
@@ -260,4 +274,41 @@ fn ids(resume: Resume) -> Result<()> {
         out.flush()?;
     }
     Ok(())
+}
+
+fn wiki(address: &str, delay: u64, histories: &[&str]) -> Result<()> {
+    let mut wiki = fake::Wiki::default();
+    wiki.delay.0 = Duration::from_millis(delay);
+    for (path, id) in histories.iter().zip(1..) {
+        let history = read_history(&std::fs::read_to_string(path)?)?;
+        let revision = |revision: &NewRevision| fake::Revision {
+            id: revision.rev_id,
+            timestamp: revision.timestamp,
+            user: revision.editor.user_id.map(|id| (id, revision.editor.name.clone())),
+            comment: String::from(if revision.minor_with_comment { "comment" } else { "" }),
+            minor: revision.minor_with_comment,
+            text: Some(revision.text.clone()),
+        };
+        let mut page = fake::Page {
+            id,
+            title: name(path)?.to_owned(),
+            revisions: history.iter().map(revision).collect(),
+            ..fake::Page::default()
+        };
+        wiki.add(page.clone());
+        page.id += 1_000_000;
+        page.namespace = 2;
+        page.title = format!("User:Example/{}", page.title);
+        for revision in &mut page.revisions {
+            revision.id += 10_000_000_000;
+        }
+        wiki.add(page);
+    }
+    let runtime = tokio::runtime::Runtime::new()?;
+    runtime.block_on(async {
+        println!("{}", std::sync::Arc::new(wiki).serve_at(address).await?);
+        // Until somebody stops us.
+        std::future::pending::<()>().await;
+        Ok(())
+    })
 }
