@@ -29,11 +29,12 @@ change" had 41 of its 27,400 revisions, "Schizophrenia" 26 of 10,219, and "Photo
 
 `window=N` does the same if one knows the number, so it can be measured. With 100 ms for each request
 to Wikipedia, "Splatoon 3" takes 0.4 s instead of 1.6 s. In the 19 real histories of the reference's
-tests, I let courses begin at 128 different revisions. 99.8 % of 1,005,024 tokens then have the same
-author as with the whole history, or nobody if they are older than the course. Most of the others are
-old text that somebody restored during the course, and who did that is taken for its author. This is
-with whole blocks of 50 revisions, which also contain a few from before the course and cost nothing
-extra. With only one from before, there are 2.5 times as many old tokens with a wrong author.
+tests, I let courses begin at 266 different revisions. For 128 of them, a part of the history could be
+left out. There, 99.8 % of 1,005,024 tokens have the same author as with the whole history, or nobody
+if they are older than the course. Most of the others are old text that somebody restored during the
+course, and who did that is taken for its author. This is with whole blocks of 50 revisions, which
+also contain a few from before the course and cost nothing extra. With only one from before, there
+are 2.5 times as many old tokens with a wrong author.
 
 **Options:**
 - **A.** `since=2026-08-20`, the day when the course began. The Dashboard knows it already.
