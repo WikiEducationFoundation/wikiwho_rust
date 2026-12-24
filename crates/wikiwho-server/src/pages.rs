@@ -9,6 +9,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime};
 
+use axum::http::StatusCode;
 use futures_util::StreamExt;
 use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinError, JoinSet, spawn_blocking};
@@ -46,6 +47,18 @@ pub enum Error {
     MediaWiki(Arc<wikiwho_mwclient::Error>),
     #[error("something went wrong here: {0}")]
     Bug(Arc<JoinError>),
+}
+
+impl Error {
+    /// Is it likely that the next one who asks is going to have more luck?
+    pub fn is_temporary(&self) -> bool {
+        use wikiwho_mwclient::Error::Status;
+        match self {
+            Self::Busy => true,
+            Self::MediaWiki(error) => matches!(**error, Status(StatusCode::TOO_MANY_REQUESTS)),
+            _ => false,
+        }
+    }
 }
 
 impl From<wikiwho_mwclient::Error> for Error {

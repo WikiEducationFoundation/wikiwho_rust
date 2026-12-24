@@ -56,8 +56,7 @@ You need access to the project `globaleducation` in
        en 'Jesse Owens' Photosynthesis 'Splatoon 3'
    ```
 
-5. **See whether it hears about hidden revisions.** This part has never been tried with
-   the real stream of events, so please look at it:
+5. **See whether it hears about hidden revisions:**
 
    ```sh
    sudo journalctl -u wikiwho-rs-server | grep mediawiki
@@ -124,23 +123,40 @@ kept.
 
 | Variable | Default | |
 |---|---|---|
-| `WIKIWHO_USER_AGENT` | `wikiwho-rs/0.0.0` | Must say how to reach you, [according to Wikimedia](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy). The service file has the address of this repository there |
+| `WIKIWHO_USER_AGENT` | `wikiwho-rs/0.0.0` | Must say how to reach you, [according to Wikimedia](https://foundation.wikimedia.org/wiki/Policy:Wikimedia_Foundation_User-Agent_Policy), or there are only 10 requests per minute (see below). The service file has the address of this repository there |
 | `WIKIWHO_STORAGE` | `./var/storage` | Directory for analysed articles |
 | `WIKIWHO_BIND` | `127.0.0.1:8088` | Address to listen on |
 | `WIKIWHO_MEMORY_MB` | 256 | For analysed pages, and the same again for answers |
-| `WIKIWHO_TEXT_REQUESTS` | 4 | Blocks of texts to fetch at the same time from each wiki |
+| `WIKIWHO_TEXT_REQUESTS` | 3 | Blocks of texts to fetch at the same time from each wiki. Wikimedia recommends at most 3 |
 | `WIKIWHO_COLOR_PATIENCE` | 25 | Seconds before a request for colors is told to try again. The Dashboard does that by itself |
 | `WIKIWHO_DATA_PATIENCE` | 240 | The same for `rev_content`. If you change it, look at `proxy_read_timeout` in nginx, too |
 | `WIKIWHO_API_URL` | `https://{lang}.wikipedia.org/w/api.php` | |
 | `WIKIWHO_EVENTS_URL` | `https://stream.wikimedia.org/v2/stream/` | Where Wikimedia announces what was hidden. Empty: do not listen |
 | `RUST_LOG` | `info` | `warn` if one line per request is too much |
 
+## How much Wikipedia allows
+
+In 2026, Wikimedia introduced
+[limits](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits) for its APIs. In
+December, they were:
+
+| Who asks | Requests per minute |
+|---|---|
+| Nobody knows, because the user agent does not say how to reach them | 10 |
+| Somebody who says that | 200 |
+| The same, from Wikimedia Cloud | no limit, "for now" |
+
+To show a page with colors takes two requests. The first time, there is another one for
+every 50 revisions, and a few more. So the server works well on Wikimedia Cloud. Anywhere
+else, it is good for trying things, and for a few people. When the limit is reached,
+everybody has to wait for up to a minute, which the log shows as "too many requests".
+
 ## What can go wrong
 
 | Symptom | What to do |
 |---|---|
 | nginx answers 502 | The server does not run: `sudo journalctl -u wikiwho-rs-server -n 50` |
-| "Wikipedia API rate limit reached" | Wikipedia told us to slow down, and waiting did not help. Check that `WIKIWHO_USER_AGENT` says who you are, and reduce `WIKIWHO_TEXT_REQUESTS` |
+| "too many requests, have to wait" in the log | See [above](#how-much-wikipedia-allows). Check that `WIKIWHO_USER_AGENT` says how to reach you |
 | The disk is full | Delete files that were not changed for a long time ([STORAGE.md](STORAGE.md) §1), or all of them. They are only there to save time |
 | A page looks wrong | Delete its file, `<storage>/<wiki>/<page id / 1000>/<page id>.wwp`, and restart the server. If it still looks wrong, it is a bug: capture its history and compare with the original ([ALGORITHM.md](ALGORITHM.md) §9) |
 | Warnings about a stream of events | We do not hear about hidden revisions. The server tries again by itself. If that takes longer than six days, it will analyse all pages again as they are asked for |

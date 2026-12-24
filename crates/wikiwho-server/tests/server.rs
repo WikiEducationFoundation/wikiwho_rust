@@ -2,7 +2,7 @@
 
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -737,6 +737,35 @@ async fn wikipedia_is_down() {
     );
     assert_eq!((color.0, &color.1["error"]), (503, &json!(message)));
     assert_eq!(data, (503, json!({ "Error": message })));
+}
+
+#[tokio::test]
+async fn wikipedia_limits_us() {
+    let color = "/en/whocolor/v1.0.0-beta/Red_fox/0/";
+    let data = "/en/api/v1.0.0-beta/rev_content/Red_fox/";
+    let limited = async |seconds| {
+        let mut wiki = Wiki::default();
+        wiki.retry_after = seconds;
+        *wiki.busy.get_mut() = 2;
+        wiki.add(page(1, 0, "Red fox", FOX));
+        Setup::with(wiki, |config| config.color_patience = Duration::from_millis(500)).await
+    };
+    // Whoever wants colors is told to come back, and then it works.
+    let setup = limited(1).await;
+    let (status, answer) = setup.get(color).await;
+    assert_eq!((status, &answer["success"]), (200, &json!(false)), "{answer}");
+    assert!(answer["info"].as_str().unwrap().contains("available soon"), "{answer}");
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    setup.success(color).await;
+    // Whoever wants data only has to wait.
+    limited(1).await.success(data).await;
+    // If that takes too long, there is no point in waiting, but in asking again.
+    let start = Instant::now();
+    let (status, answer) = limited(1000).await.get(color).await;
+    assert_eq!((status, &answer["success"]), (200, &json!(false)), "{answer}");
+    assert!(start.elapsed() < Duration::from_millis(400));
+    let message = "Wikipedia API rate limit reached. Please try again later.";
+    assert_eq!(limited(1000).await.get(data).await, (503, json!({ "Error": message })));
 }
 
 #[tokio::test]

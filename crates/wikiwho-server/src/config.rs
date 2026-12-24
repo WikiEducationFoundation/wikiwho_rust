@@ -20,7 +20,8 @@ pub struct Config {
     pub events_url: String,
     /// Wikimedia wants to know whom to contact in case of problems.
     pub user_agent: String,
-    /// Simultaneous requests for the texts of revisions to each wiki.
+    /// Simultaneous requests for the texts of revisions to each wiki. Wikimedia
+    /// recommends at most three.
     pub text_requests: usize,
     /// Bytes of memory for analysed pages, and the same again for responses.
     pub memory: usize,
@@ -39,7 +40,7 @@ impl Default for Config {
             api_url: "https://{lang}.wikipedia.org/w/api.php".into(),
             events_url: "https://stream.wikimedia.org/v2/stream/".into(),
             user_agent: concat!("wikiwho-rs/", env!("CARGO_PKG_VERSION")).into(),
-            text_requests: 4,
+            text_requests: 3,
             memory: 256 << 20,
             color_patience: Duration::from_secs(25),
             data_patience: Duration::from_secs(240),

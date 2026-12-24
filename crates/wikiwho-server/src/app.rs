@@ -214,11 +214,11 @@ impl App {
                 let rev_id = rev_id.unwrap_or(0);
                 format!("Requested revision ({rev_id}) is detected as vandalism by WikiWho.")
             }
+            Ok(Err(error)) if !error.is_temporary() => return Err(error),
             // Clients know that they should ask again after this.
-            Err(_) | Ok(Err(Error::Busy)) => "Requested data is not currently available in WikiWho \
-                                              database. It will be available soon."
+            Err(_) | Ok(Err(_)) => "Requested data is not currently available in WikiWho database. \
+                                    It will be available soon."
                 .to_owned(),
-            Ok(Err(error)) => return Err(error),
         };
         let answer = json!({"info": info, "success": false, "rev_id": rev_id, "page_title": title});
         Ok(Reply::new(StatusCode::OK, &answer))

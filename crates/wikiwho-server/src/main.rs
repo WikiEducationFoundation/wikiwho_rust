@@ -17,8 +17,11 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(filter).with_target(false).with_ansi(colors).init();
 
     let config = Config::from_env()?;
-    if std::env::var_os("WIKIWHO_USER_AGENT").is_none() {
-        warn!("please set WIKIWHO_USER_AGENT, so that Wikimedia knows whom to contact");
+    if !["@", "://"].iter().any(|sign| config.user_agent.contains(sign)) {
+        warn!(
+            "WIKIWHO_USER_AGENT should contain an address or a link that tells Wikimedia whom to contact. \
+             Otherwise, it allows only a few requests per minute"
+        );
     }
     info!("listening on {}, keeping pages in {}", config.bind, config.storage.display());
     let listener = TcpListener::bind(&config.bind).await.with_context(|| config.bind.clone())?;

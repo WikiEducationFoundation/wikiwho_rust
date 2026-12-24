@@ -1687,6 +1687,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tracing",
  "wikiwho-attribute",
  "wikiwho-mwclient",
 ]

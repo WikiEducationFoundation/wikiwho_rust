@@ -6,12 +6,14 @@ pub mod fake;
 pub mod time;
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
 use reqwest::header::RETRY_AFTER;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
+use tracing::warn;
 use wikiwho_attribute::Editor;
 
 /// The API returns the texts of at most this many revisions at once.
@@ -97,7 +99,7 @@ pub struct Rendered {
     pub html: String,
 }
 
-/// How long to keep trying when the site is busy or tells us to slow down.
+/// How long to keep trying when the site is busy.
 #[derive(Debug, Clone, Copy)]
 enum Patience {
     /// Somebody is waiting for the answer.
@@ -108,12 +110,17 @@ enum Patience {
 
 impl Patience {
     fn limit(self) -> Duration {
-        Duration::from_secs(match self {
-            Patience::Little => 15,
-            Patience::Much => 300,
-        })
+        match self {
+            Patience::Little => Duration::from_secs(15),
+            Patience::Much => LONGEST_WAIT,
+        }
     }
 }
+
+/// If the site says how long to wait, we do so for up to this time, even if
+/// somebody is waiting for the answer. Whoever does not want that has to use a
+/// timeout.
+const LONGEST_WAIT: Duration = Duration::from_secs(300);
 
 /// Connection to the API of one wiki.
 #[derive(Debug)]
@@ -123,12 +130,20 @@ pub struct Client {
     /// Limits simultaneous requests for texts. Those are large, and a single
     /// page can need hundreds.
     text_requests: Semaphore,
+    /// The site has a limit for all of our requests together, and said that we
+    /// should wait until then.
+    quiet_until: Mutex<Option<Instant>>,
 }
 
 impl Client {
     /// `http` should have a user agent that says who to contact.
     pub fn new(http: reqwest::Client, api_url: impl Into<String>, text_requests: usize) -> Self {
-        Self { http, api_url: api_url.into(), text_requests: Semaphore::new(text_requests) }
+        Self {
+            http,
+            api_url: api_url.into(),
+            text_requests: Semaphore::new(text_requests),
+            quiet_until: Mutex::default(),
+        }
     }
 
     /// Find a page, along with up to `recent` of its latest revisions (newest
@@ -258,39 +273,61 @@ impl Client {
     /// Send a request, again if necessary, and check the answer for errors.
     async fn request(&self, parameters: &[(&str, &str)], patience: Patience) -> Result<Vec<u8>> {
         let parameters = [parameters, &[("format", "json"), ("formatversion", "2")]].concat();
-        let long = parameters.iter().map(|(_, value)| value.len()).sum::<usize>() > 4000;
         let mut waited = Duration::ZERO;
         let mut pause = Duration::from_millis(500);
         loop {
-            let request = if long {
-                self.http.post(&self.api_url).form(&parameters)
-            } else {
-                self.http.get(&self.api_url).query(&parameters)
+            let (error, told) = match self.quiet_time() {
+                Some(time) => (Error::Status(StatusCode::TOO_MANY_REQUESTS), Some(time)),
+                None => match self.send(&parameters).await {
+                    Ok(answer) => return Ok(answer),
+                    Err(failure) => failure,
+                },
             };
-            let (error, retry_after) = match request.send().await {
-                Ok(response) if response.status().is_success() => {
-                    let failed = response.headers().contains_key("mediawiki-api-error");
-                    match response.bytes().await {
-                        Ok(body) if failed => (api_error(&body), None),
-                        Ok(body) => return Ok(body.into()),
-                        Err(error) => (error.into(), None),
-                    }
-                }
-                Ok(response) => {
-                    let after =
-                        response.headers().get(RETRY_AFTER).and_then(|v| v.to_str().ok()?.parse().ok());
-                    (Error::Status(response.status()), after.map(Duration::from_secs))
-                }
-                Err(error) => (error.into(), None),
+            let wait = told.unwrap_or(pause).max(pause);
+            let limit = match error {
+                Error::Status(StatusCode::TOO_MANY_REQUESTS) if told.is_some() => LONGEST_WAIT,
+                _ => patience.limit(),
             };
-            let wait = retry_after.unwrap_or(pause).max(pause);
-            if !is_temporary(&error) || waited + wait > patience.limit() {
+            if !is_temporary(&error) || waited + wait > limit {
                 return Err(error);
             }
             tokio::time::sleep(wait).await;
             waited += wait;
             pause *= 2;
         }
+    }
+
+    /// Send a request once. An error comes with the time to wait, if the site
+    /// tells us.
+    async fn send(&self, parameters: &[(&str, &str)]) -> Result<Vec<u8>, (Error, Option<Duration>)> {
+        let long = parameters.iter().map(|(_, value)| value.len()).sum::<usize>() > 4000;
+        let request = if long {
+            self.http.post(&self.api_url).form(parameters)
+        } else {
+            self.http.get(&self.api_url).query(parameters)
+        };
+        let failure = |error: reqwest::Error| (error.into(), None);
+        let response = request.send().await.map_err(failure)?;
+        let status = response.status();
+        if status.is_success() {
+            let failed = response.headers().contains_key("mediawiki-api-error");
+            let body = response.bytes().await.map_err(failure)?;
+            return if failed { Err((api_error(&body), None)) } else { Ok(body.into()) };
+        }
+        let told = response.headers().get(RETRY_AFTER).and_then(|value| value.to_str().ok()?.parse().ok());
+        let told = told.map(Duration::from_secs);
+        if let Some(time) = told.filter(|_| status == StatusCode::TOO_MANY_REQUESTS) {
+            warn!("{}: too many requests, have to wait for {time:?}", self.api_url);
+            *self.quiet_until.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(Instant::now() + time.min(LONGEST_WAIT));
+        }
+        Err((Error::Status(status), told))
+    }
+
+    /// How long nobody should ask for anything.
+    fn quiet_time(&self) -> Option<Duration> {
+        let until = *self.quiet_until.lock().unwrap_or_else(PoisonError::into_inner);
+        until?.checked_duration_since(Instant::now()).filter(|time| !time.is_zero())
     }
 }
 

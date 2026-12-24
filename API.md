@@ -39,8 +39,9 @@ original has the same limit, and exceptions for XTools and WhoWroteThat, which n
 worked for XTools because they depend on a login.
 
 More important is how much we ask of Wikipedia. The server does not analyse more than
-32 pages at a time, fetches 4 blocks of texts at a time from each wiki, and does what
-Wikipedia says about waiting (`Retry-After`).
+32 pages at a time, and fetches 3 blocks of texts at a time from each wiki. If Wikipedia
+says that it should wait (`Retry-After`), it sends no other request to that wiki before the
+time is over, and then goes on. The client only notices that this takes longer.
 
 ---
 
@@ -144,7 +145,7 @@ Visualizer client treats this as "skip this article" (its `get_revision_tokens` 
 nil on 408).
 
 This is rare. When a page is asked for the first time, the client waits until its
-history has been fetched and analysed, which takes about a second for a thousand
+history has been fetched and analysed, which takes about two seconds for a thousand
 revisions. In 240 seconds that is possible for almost all pages.
 
 ### 2. `GET /{lang}/api/v1.0.0-beta/rev_content/{title}/`
@@ -389,10 +390,10 @@ WhoColor, in milliseconds; "again" is the same request once more within some sec
 
 | Page | Revisions | First | Later | Again |
 |---|---:|---:|---:|---:|
-| Yoshiminosato Station | 32 | 222 | 110 | 2 |
-| Adam Himebauch | 145 | 268 | 120 | 8 |
-| 2026 Canvas security incident | 381 | 420 | 145 | 13 |
-| Splatoon 3 | 1,073 | 1,411 | 229 | 40 |
+| Yoshiminosato Station | 32 | 224 | 110 | 5 |
+| Adam Himebauch | 145 | 268 | 123 | 10 |
+| 2026 Canvas security incident | 381 | 562 | 137 | 20 |
+| Splatoon 3 | 1,073 | 2,041 | 264 | 57 |
 
 Answers are kept in memory: for 10 minutes if a `rev_id` was given, and for 10 seconds
 otherwise, because there could be a new revision.
@@ -432,7 +433,7 @@ The current URL patterns have several gotchas; mirror them:
 | 408 | `rev_content` took more than 240 seconds. The work goes on |
 | 429 | Too many requests (from nginx) |
 | 500 | A bug: "Something went wrong on our side." There is more in the log |
-| 503 | Wikipedia returned an error, or told us to slow down; or more than 1000 pages are waiting: "There is too much to do. Please try again later." (WhoColor says "still processing" in that case) |
+| 503 | Wikipedia returned an error; or it told us to wait, and that would take more than 5 minutes; or more than 1000 pages are waiting: "There is too much to do. Please try again later." WhoColor says "still processing" in the last two cases |
 
 The `success` boolean in the body is the *real* success indicator; status codes are
 sometimes 200 even when `success: false`. Don't change this — the consumers depend on

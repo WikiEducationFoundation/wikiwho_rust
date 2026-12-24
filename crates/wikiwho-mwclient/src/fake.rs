@@ -46,8 +46,10 @@ pub struct Wiki {
     pub delay: (Duration, Duration),
     /// No answer contains more bytes of text than this, except for a single one.
     pub max_answer: usize,
-    /// So many requests are turned away.
+    /// So many requests are turned away,
     pub busy: AtomicUsize,
+    /// and told to come back after this many seconds.
+    pub retry_after: u64,
     log: Mutex<Vec<Parameters>>,
 }
 
@@ -59,6 +61,7 @@ impl Default for Wiki {
             delay: Default::default(),
             max_answer: 12_000_000,
             busy: AtomicUsize::new(0),
+            retry_after: 0,
             log: Mutex::default(),
         }
     }
@@ -234,7 +237,8 @@ async fn answer(State(wiki): State<Arc<Wiki>>, Form(parameters): Form<Parameters
     lock(&wiki.log).push(parameters.clone());
     let turned_away = |n: usize| n.checked_sub(1);
     if wiki.busy.fetch_update(Ordering::Relaxed, Ordering::Relaxed, turned_away).is_ok() {
-        return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "0")], "too many requests").into_response();
+        let retry_after = [("retry-after", wiki.retry_after.to_string())];
+        return (StatusCode::TOO_MANY_REQUESTS, retry_after, "too many requests").into_response();
     }
     tokio::time::sleep(wiki.delay.0).await;
     if parameters.get("action").is_some_and(|action| action == "parse") {

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use wikiwho_attribute::Editor;
 use wikiwho_mwclient::fake::{Page, Revision, Wiki};
@@ -11,8 +12,12 @@ fn title(title: &str) -> PageRef {
     PageRef::Title(title.to_owned())
 }
 
-/// A wiki with a sandbox of 1200 revisions, of which number 7 is hidden.
 async fn wiki() -> (Arc<Wiki>, Client) {
+    wiki_with(|_| {}).await
+}
+
+/// A wiki with a sandbox of 1200 revisions, of which number 7 is hidden.
+async fn wiki_with(adapt: impl FnOnce(&mut Wiki)) -> (Arc<Wiki>, Client) {
     let revision = |i: u64| Revision {
         id: 100 + i,
         timestamp: 1_700_000_000 + i as i64,
@@ -23,6 +28,7 @@ async fn wiki() -> (Arc<Wiki>, Client) {
     };
     let mut wiki = Wiki::default();
     wiki.max_answer = 200_000;
+    adapt(&mut wiki);
     let wiki = Arc::new(wiki);
     wiki.add(Page {
         id: 5,
@@ -113,7 +119,7 @@ async fn unknown_revisions_are_not_taken_for_hidden_ones() {
     let edit = async {
         let mut requests = 0;
         while requests < 2 {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
             requests += wiki.take_log().len();
         }
         let revision = Revision { id: 9999, text: Some("late".to_owned()), ..Default::default() };
@@ -131,4 +137,31 @@ async fn busy_sites_are_asked_again() {
     assert_eq!(rendered.rev_id, 103);
     assert!(rendered.html.contains("text 3 text 3"));
     assert_eq!(wiki.take_log().len(), 3);
+}
+
+#[tokio::test]
+async fn nobody_asks_while_the_site_wants_us_to_wait() {
+    let (wiki, client) = wiki_with(|wiki| wiki.retry_after = 1).await;
+    wiki.busy.store(1, Ordering::Relaxed);
+    let start = Instant::now();
+    let others = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(wiki.take_log().len(), 1);
+        let page = PageRef::Id(5);
+        let (a, b) = tokio::join!(client.look_up(&page, 1), client.render(&page));
+        assert!(a.unwrap().is_some() && b.unwrap().is_some());
+        assert!(start.elapsed() >= Duration::from_secs(1));
+    };
+    let (texts, ()) = tokio::join!(client.texts(&[103]), others);
+    assert!(texts.unwrap()[&103].is_some());
+    assert_eq!(wiki.take_log().len(), 3);
+}
+
+#[tokio::test]
+async fn nobody_waits_for_very_long() {
+    let (wiki, client) = wiki_with(|wiki| wiki.retry_after = 1000).await;
+    wiki.busy.store(1, Ordering::Relaxed);
+    let error = client.look_up(&PageRef::Id(5), 1).await.unwrap_err();
+    assert!(matches!(error, Error::Status(status) if status == 429), "{error}");
+    assert_eq!(wiki.take_log().len(), 1);
 }
