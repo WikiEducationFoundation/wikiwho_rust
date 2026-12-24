@@ -45,7 +45,7 @@ You need access to the project `globaleducation` in
    ```sh
    curl https://wikiwho-rs.wmcloud.org/healthz
    curl 'https://wikiwho-rs.wmcloud.org/simple/api/v1.0.0-beta/rev_content/Photosynthesis/?o_rev_id=true'
-   curl 'https://wikiwho-rs.wmcloud.org/en/whocolor/v1.0.0-beta/Wikipedia:Sandbox/0/'
+   curl 'https://wikiwho-rs.wmcloud.org/en/whocolor/v1.0.0-beta/User:Example/0/'
    ```
 
    The first one shows whether the server runs, the others whether it can reach

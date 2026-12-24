@@ -25,11 +25,13 @@ export WIKIWHO_USER_AGENT="my-test (https://example.org/how-to-reach-me)"
 cargo run --release --bin wikiwho-server
 ```
 
+Without a way to reach you, Wikipedia allows only 10 requests per minute.
+
 Then, in another terminal:
 
 ```sh
-curl 'http://127.0.0.1:8088/en/api/v1.0.0-beta/rev_content/Jesse_Owens/?o_rev_id=true&editor=true'
-curl 'http://127.0.0.1:8088/en/whocolor/v1.0.0-beta/Wikipedia:Sandbox/0/'
+curl 'http://127.0.0.1:8088/en/api/v1.0.0-beta/rev_content/Adam_Himebauch/?o_rev_id=true&editor=true'
+curl 'http://127.0.0.1:8088/en/whocolor/v1.0.0-beta/User:Example/0/'
 ```
 
 [API.md](API.md) has all the details, and [DEPLOY.md](DEPLOY.md) says how to run it on
@@ -71,42 +73,48 @@ imitation of Wikipedia that took 100 ms for each request:
 
 | Page | Revisions | Spike, first time | Now, first time | Spike, later | Now, later |
 |---|---:|---:|---:|---:|---:|
-| Yoshiminosato Station | 32 | 694 | **222** | 226 | **110** |
-| Adam Himebauch | 145 | 1,790 | **268** | 536 | **120** |
-| 2026 Canvas security incident | 381 | 4,580 | **420** | 820 | **145** |
-| Splatoon 3 | 1,073 | 17,637 | **1,411** | 4,346 | **229** |
+| Yoshiminosato Station | 32 | 666 | **224** | 230 | **110** |
+| Adam Himebauch | 145 | 1,847 | **268** | 606 | **123** |
+| 2026 Canvas security incident | 381 | 4,668 | **562** | 857 | **137** |
+| Splatoon 3 | 1,073 | 18,985 | **2,041** | 4,836 | **264** |
 
 The first time, the client had to ask the spike again and again until the page was
-ready, up to 61 times. Now there is always one request. Later, nearly all of the time is
+ready, up to 65 times. Now there is always one request. Later, nearly all of the time is
 spent waiting for Wikipedia. Our own part is 20 ms for the largest of these pages.
 
 **Pages with very long histories** are still slow the first time, because all of their
 texts have to be fetched from Wikipedia. In May 2026, that took about 10 minutes for
 articles with 20,000 revisions, and 15 to 30 for Barack Obama. It should be faster now
-that we fetch four blocks of texts at once, but it still takes minutes. Our own part is
+that we fetch three blocks of texts at once, but it still takes minutes. Our own part is
 only 4 seconds, for an artificial page with 30,000 revisions of 147 KB. So it makes sense
 to ask for such pages once before anybody else does ([DEPLOY.md](DEPLOY.md)).
 
 ## Is it correct?
 
 - **Attribution:** no difference to the original in 23,675 random page histories with
-  592,286 revisions, nor in the 4,189 revisions of 19 real articles.
+  592,286 revisions, nor in the 4,189 revisions of 19 real articles, nor in five pages
+  that the server fetched from the real Wikipedia, a user page and a talk page among them.
 - **Answers:** no difference to what the original's own code sends, in 368 requests.
-- **Colors:** This part works differently (see below). In 31 pages of Wikimedia Commons,
-  many of them with complicated markup, 99.4 % of what the original marks is marked in
-  the same way, and half as much again is marked in addition. In the 19 real articles, it
-  is 99.98 %, but these were rendered without most of their templates.
+- **Colors:** This part works differently (see below). In 32 articles, production marked
+  398,768 words. We mark 99.97 % of them in the same way, and another 50,682, mostly in
+  footnotes, tables and what templates show. In 31 pages of Wikimedia Commons, many of
+  them with complicated markup, it is 99.45 %.
+- **Hidden revisions** (see below): Of 50 pages, the server forgot exactly the 48 whose
+  revisions had really been hidden, or that had been deleted, in the hours before.
 
-Not everything could be tried yet:
+**The present service gives other answers for about one word in ten.** Its algorithm was
+changed in 2026, but it keeps what it had computed before that. In 19 articles, 90 % of the
+words have the same origin as in ours, and 92 % the same editor. `scripts/compare_servers.py`
+compares other pages. See [ALGORITHM.md](ALGORITHM.md) §1.
 
-- **The real Wikipedia.** It was not reachable where this was developed. Instead, there
-  was an imitation with real articles, and some requests to Wikimedia Commons, which runs
-  the same software.
-- **The production server.** It has analysed most pages with older versions of the
-  algorithm, which changed a lot in 2026, so there will be differences.
-  `scripts/compare_servers.py` shows how many.
-- **The announcements of hidden revisions** (see below). Only an imitation of the stream
-  was available.
+Not tried yet:
+
+- **Wikimedia Cloud.** The server never ran there.
+- **Many real users.** With the imitation of Wikipedia, 200 simulated ones opened 600 pages
+  at once, nearly 40 different ones that the server did not know yet. Half of the pages were
+  colored within 1.1 s, all of them within 8.5 s, and the server used up to 276 MB of memory.
+- **Very long histories from the real Wikipedia.** There were only artificial ones, because
+  Wikipedia allowed no more than 10 requests per minute here.
 
 ## What is different from the original
 

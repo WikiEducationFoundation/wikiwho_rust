@@ -16,7 +16,7 @@ because the spike was not much faster than the original.
 
 The spike agreed with the reference of May 2026. The reference got a new algorithm in June,
 so this is not the spike's fault. The figures for "Obama" are from an artificial page of 147
-KB, because Wikipedia was not reachable from this session.
+KB. Wikipedia could be reached at the end of the session, but only with 10 requests per minute.
 
 **Why the spike was slow, and what is different now**
 
@@ -24,14 +24,14 @@ KB, because Wikipedia was not reachable from this session.
 |---|---|
 | Went through the whole text of each revision | Only through the paragraphs that changed |
 | Stored in/out lists and tables for each token, in seven files for a page | Stores what was changed, in one file. The rest is computed when it is read |
-| Fetched the texts one block after the other, and answered "come back later" | Fetches four blocks at once, analyses while the next ones are on their way, and lets the client wait |
+| Fetched the texts one block after the other, and answered "come back later" | Fetches three blocks at once, analyses while the next ones are on their way, and lets the client wait |
 | Had MediaWiki render the page once more for the colors, which took more than 10 s for long articles | Finds the tokens in the HTML that MediaWiki has anyway |
 | Imported dumps and followed all edits | Nothing of this is necessary any more |
 
 **Done:**
 
 - All crates are new. `wikiwho-ingest` is gone, and `wikiwho-whocolor` was added. There are
-  13,600 lines of Rust, tests and tables included, instead of 21,800.
+  14,000 lines of Rust, tests and tables included, instead of 21,800.
 - The server learns of revisions that are hidden and pages that are deleted (`watch.rs`),
   and forgets those pages. The spike did not do that.
 - All documents describe what is there now. What Sage had resolved is still in PLAN.md.
@@ -74,24 +74,42 @@ All on the same machine with 4 cores, best of three runs, one core each.
 - 368 answers over HTTP against the original's own Python code: no difference
   (`scripts/reference_answers.py`).
 - The Dashboard's real ArticleViewer (WikiEduDashboard `f097cd2`) in Chromium, with nothing
-  changed but the domain: a sandbox with 381 revisions that nobody had asked for before was
-  colored 0.9 s after opening it.
+  changed but the domain, and with the imitation of Wikipedia: a sandbox with 381 revisions that
+  nobody had asked for before was colored 0.9 s after opening it, an article with 1,077 after 2.0 s.
+- **The real Wikipedia:** five pages that our server had fetched from there, against the reference on
+  the same histories, captured separately: 1,468 revisions, 21,902 tokens, no difference in origin,
+  editor, in and out. Among them were `User:Example` and `Talk:Photosynthesis`.
+- **Production's authors:** see ALGORITHM.md §1. It mostly agrees with the version of May.
+- **Production's colors** in 32 articles: 398,645 of 398,768 marked words are the same (99.97 %). This
+  found real errors in footnotes that no other test had shown, so more of this would be worthwhile.
 - The colors against those of the original's own code, rendered by Wikimedia Commons with its old
   and its new parser (`scripts/reference_highlight.py`, `wikiwho-parity markup`): 99.98 % the same in
-  the 19 articles, 99.4 % in 31 pages of Commons.
+  the 19 articles, 99.45 % in 31 pages of Commons.
+- **Real events:** of 50 pages, a server that began one to two hours back in the two streams forgot
+  exactly the 48 that had been deleted, or had got hidden revisions. For all 5,393 events of eight
+  hours, `watch.rs` agreed with an independent count about which pages to forget.
+- **Production's speed,** for comparison: 13 articles took between 0.5 and 23.5 s, the median was 10.8 s.
+  For 19 others it had no answer at first.
 - Two live pages of Commons through our server: `Commons talk:Licensing` (497 revisions, 0.95 s) and
   `Help talk:SVG`. For most others Commons said "too many requests" (429) until the script ran out
   of time. The address of this environment is shared with others.
 
-**Not checked:** the real Wikipedia, production, and the real stream of events. None of them
-could be reached.
+- **Many users:** 200 simulated people opened three pages each, one after the other, and asked again
+  like the Dashboard does. The store was empty, and there were 38 different pages (the 19 articles, and
+  the same as sandboxes), with the imitation of Wikipedia. No errors, nobody had to ask again, median
+  1.1 s, 95 % within 6.2 s, longest 8.5 s, 276 MB of memory. With 50 people: 0.6, 4.7 and 6.5 s, 123 MB.
+
+**Not checked:** running on Wikimedia Cloud, real users, and pages with thousands of revisions from the
+real Wikipedia. Requests without contact details are limited to 10 per minute (DEPLOY.md), so these
+would have taken hours from here.
 
 **Found in the Dashboard:** `useAuthorshipHighlighting.js` looks for
 `token-editor-${user.userid}` without the quote after it. So for a student with the id 123, the
 text of the user 1230 is colored, too.
 
-**New decisions queued:** seven, all non-blocking, see `decisions-needed.md` (2026-12-24). The
-most important one is which version of WikiWho we should agree with.
+**New decisions queued:** eight, all non-blocking, see `decisions-needed.md` (2026-12-24). The
+most important ones are which version of WikiWho we should agree with, and what to do about sandboxes
+that were emptied.
 
-**Next session likely starts with:** trying it on Wikimedia Cloud (DEPLOY.md), and comparing with
-production (`scripts/compare_servers.py`).
+**Next session likely starts with:** trying it on Wikimedia Cloud (DEPLOY.md), and comparing a few
+hundred pages with production from there (`scripts/compare_servers.py`).

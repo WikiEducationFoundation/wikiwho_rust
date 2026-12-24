@@ -215,7 +215,7 @@ there (what templates add).
 > **Revised 2026-12-24:** The source of the HTML stays the same (`action=parse`). The spike
 > had switched to the original's way in the meantime (spans in the wikitext, rendered by
 > MediaWiki). Now the spans are added to MediaWiki's HTML again, but with an alignment of
-> the whole page instead of a simple search. They agree with those of the original for 99.4 %
+> the whole page instead of a simple search. They agree with those of production for 99.97 %
 > of its spans, and there are more of them. See `notes/decisions-needed.md` (2026-12-24).
 
 ## 5. Performance
@@ -228,7 +228,7 @@ usually 100 to 200 ms.
 | `rev_content`, known page | 150–400 ms, large ones 1.5–4 s | <20 ms, <100 ms | Wikipedia + a few ms, about 100 ms for the largest |
 | WhoColor, known page | 0.8–2 s | 50–150 ms | Wikipedia + 10–20 ms |
 | The same request again | | | 2–40 ms |
-| A new page, 500 revisions | 15–60 s | 2–5 s | 0.5 s |
+| A new page, 500 revisions | 15–60 s | 2–5 s | 0.6 s |
 | A new page like Obama (57,000 revisions) | hours | 3–8 min | about 7 s (estimated: 30,000 took 3.6 s), plus fetching the texts, which takes minutes |
 | One new revision | 0.3–2 s | <10 ms | 0.1 ms |
 | Disk space per revision | 708 bytes | | 81 bytes |
@@ -244,9 +244,10 @@ after the other. The original service stays up until the last one has moved.
 
 1. **Deploy** ([DEPLOY.md](DEPLOY.md)), and check that it can reach Wikipedia and hears
    about hidden revisions.
-2. **Compare** it with production for some hundred pages (`scripts/compare_servers.py`), and
-   look into the differences. Those that remain should be explained by the age of
-   production's data.
+2. **Compare** it with production for some hundred pages (`scripts/compare_servers.py`). About
+   90 % of the origins should be the same, because production's data is older
+   ([ALGORITHM.md](ALGORITHM.md) §1), but nearly 100 % of what is colored ("found"). Look into
+   pages where that is not so.
 3. **Dashboard:** first change the domain on a development or staging server and look at
    some articles, sandboxes and drafts. Then ask for the pages of the current courses once,
    so that the first student does not have to wait, and change it for everybody.
@@ -265,31 +266,34 @@ after the other. The original service stays up until the last one has moved.
   the algorithm is noticed even without Python.
 - **`wikiwho-parity wiki`** runs the same imitation as a program, with real histories, to try
   the server or the Dashboard by hand.
-- **`scripts/compare_servers.py`** compares two running servers.
+- **`scripts/compare_servers.py`** compares two running servers: authors, colors and speed.
 
 ## 8. Risks
 
 ### The reference changes
-In 2026, the algorithm was changed several times, after years without changes. If
-production uses a newer version than we do, results will differ. **Mitigation:** the
-comparison tells within minutes whether and where. `scripts/reference_shrink.py` reduces a
-difference to a few words. Until we follow, users see slightly different attributions, not
-errors.
+In 2026, the algorithm was changed several times, after years without changes. Production
+follows: its code uses the version of June, though most of its data is older
+([ALGORITHM.md](ALGORITHM.md) §1). If it uses a newer version than we do one day, results
+will differ. **Mitigation:** the comparison tells within minutes whether and where.
+`scripts/reference_shrink.py` reduces a difference to a few words. Until we follow, users
+see slightly different attributions, not errors.
 
 ### Dependency on Wikipedia's API
 The original has everything on its own disks, except for the HTML. We need the API for
 every page that is asked for, and all the texts of its history the first time. Wikimedia has
-introduced [limits](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits) in 2026.
-**Mitigation:** run on Wikimedia Cloud, say who we are (`WIKIWHO_USER_AGENT`), wait when
-told to, fetch nothing twice. If that is not enough, the answer is to get an exception, or
-to import dumps after all.
+introduced [limits](https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits) in 2026. They
+do not apply to servers on Wikimedia Cloud "for now" ([DEPLOY.md](DEPLOY.md)).
+**Mitigation:** run it there, say who we are (`WIKIWHO_USER_AGENT`), wait when told to, fetch
+nothing twice. If that is not enough one day, the answer is to get an exception, or to import
+dumps after all.
 
 ### Changes of Wikipedia's HTML
 Coloring depends on what the HTML looks like, though not on much of it: it needs links,
 footnotes and images to be recognizable. Wikipedia is moving to another parser (Parsoid),
-whose HTML is a bit different. Commons rendered 12 pages with both of them, and it makes no
+whose HTML is a bit different. Commons rendered 13 pages with both of them, and it makes no
 difference: 99.4 % of the original's spans are the same either way. **Mitigation:**
-`scripts/reference_highlight.py` compares the result with the original's.
+`scripts/reference_highlight.py` and `scripts/compare_servers.py` compare the result with the
+original's.
 
 ### Very long histories
 The first request for one of the largest pages takes minutes. **Mitigation:** ask for them
@@ -299,18 +303,17 @@ beforehand. The result is kept.
 If we miss that something was hidden, we may keep showing it. MediaWiki is asked for each
 page anyway, and refuses to render a hidden revision. But the text can still be in the
 tokens of other revisions, as in the original. **Mitigation:** we follow Wikimedia's events
-and distrust old files if there was a gap ([STORAGE.md](STORAGE.md) §6). This has not been
-tried with the real events yet.
+and distrust old files if there was a gap ([STORAGE.md](STORAGE.md) §6).
 
 ### Lone-maintainer risk
 The rewrite should not need a deep maintainer. **Mitigation:** it is a single program of about
-13,600 lines, including tests and tables (the spike had 21,800), without other services.
+14,000 lines, including tests and tables (the spike had 21,800), without other services.
 What it does is written down here, and the comparison with the reference tells whether it
 still does that.
 
 ## 9. What to do next
 
-1. Deploy it, and go through the checks in [DEPLOY.md](DEPLOY.md). What could not be tried
-   during development is the real Wikipedia, production, and the stream of events.
+1. Deploy it, and go through the checks in [DEPLOY.md](DEPLOY.md). During development, it
+   has been tried with the real Wikipedia and its events, but not on Wikimedia Cloud.
 2. Compare it with production, see §6.
 3. Move the Dashboard.

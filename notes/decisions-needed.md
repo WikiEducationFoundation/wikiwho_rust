@@ -29,16 +29,26 @@ Differ were no longer possible together. The spike's port finds another origin t
 reference for 11 % of the tokens.
 
 **Options:**
-- **A.** Match the current reference (`9f640ce`, September 2026). That is what the original service
-  will do if it is up to date.
-- **B.** Match the version that production runs right now. I do not know which one that is: the
-  archived repository of the service on GitHub uses the one of June, and the new one on GitLab was
-  not reachable.
+- **A.** Match the current reference (`9f640ce`, September 2026).
+- **B.** Match the version that production's code uses, which is the one of June (`38f4117`, see
+  `requirements.txt` in its [repository](https://gitlab.wikimedia.org/repos/modtools/wikiwho_api/)).
 - **C.** Keep Differ. Same results as in May, but different from everything that is developed now.
 
-**Recommendation:** **A**, and this is what is implemented. If production uses the version of June,
-it will catch up at some point. Please find out which one it is, because that decides what to expect
-from the comparison before the migration.
+**What to expect:** Production adds new revisions to what it has, so most of its pages are still
+largely the work of older versions. I compared its answers for 19 articles (98,428 tokens) with all
+three versions:
+
+| Production's answers and | Same origin | Same editor |
+|---|---:|---:|
+| the version of May | 98.7 % | 99.3 % |
+| the version of June | 89.7 % | 91.6 % |
+| the version of September, which is ours | 89.7 % | 91.7 % |
+
+So after the switch, users will see another author for about 8 % of the tokens. That is what they
+would see, too, if production analysed its pages again. June and September have the same origin for
+99 % of the tokens, so between A and B there is not much of a difference.
+
+**Recommendation:** **A**, and this is what is implemented.
 
 ---
 
@@ -62,8 +72,8 @@ not read any more, so the test server's storage has to be deleted once.
 ## 2026-12-24 — No dumps, no ingest daemon [non-blocking, done]
 
 **Context:** PLAN.md wanted to import dumps and to follow all edits. Now a page with 1,000 revisions
-is ready in about a second when somebody asks for it for the first time, and the new revisions of a
-known page take no noticeable time.
+is ready in about two seconds when somebody asks for it for the first time, and the new revisions of
+a known page take no noticeable time.
 
 **Options:**
 - **A.** Do everything on request. One program, storage only for pages that are used, no work for
@@ -73,8 +83,9 @@ known page take no noticeable time.
 - **C.** A, and follow the edits of pages that we have. Saves a part of a second for each request.
 
 **Recommendation:** **A**, implemented. Large pages can be asked for beforehand (DEPLOY.md). The
-crate `wikiwho-ingest` and its service were removed; they are in the history of this repository. If
-Wikimedia's rate limits become a problem, this has to be thought over again.
+crate `wikiwho-ingest` and its service were removed; they are in the history of this repository.
+Wikimedia now limits the number of requests, but "for now" not those from Wikimedia Cloud (DEPLOY.md).
+If that changes, this has to be thought over again.
 
 ---
 
@@ -86,16 +97,21 @@ HTML that MediaWiki has anyway. The first attempt at this, in May, marked only 1
 Delon Hampton, but it used a very simple method.
 
 **What is implemented:** both sides are aligned as a whole, and links, footnotes, images and
-templates are treated according to what they look like. This was compared with the original's marks,
-rendered by Wikimedia Commons:
+templates are treated according to what they look like. This was compared with what production sends,
+and with the original's marks, rendered by Wikimedia Commons:
 
 | | Marked in the same way | Missing | Wrong | Marked in addition |
 |---|---:|---:|---:|---:|
-| 19 real articles of the reference's tests | 41,871 (99.98 %) | 6 | 4 | 2,592 |
-| 31 pages of Commons, many with complicated markup | 113,846 (99.4 %) | 97 | 617 | 60,690 |
+| 32 real articles, by production | 398,645 (99.97 %) | 58 | 65 | 50,682 |
+| 19 real articles of the reference's tests, by Commons | 41,871 (99.98 %) | 6 | 4 | 2,592 |
+| 31 pages of Commons, many with complicated markup | 113,932 (99.45 %) | 97 | 531 | 60,690 |
 
-Commons does not have the templates of the articles, so most of what they add was not there. It makes
-no difference whether MediaWiki uses its old parser or the new one (Parsoid).
+Of the 123 words that differ from production, 94 are in two articles where it has a problem: its spans
+break a gallery in "Impressionism", so that readers see file names instead of pictures, and the words
+of "Tajiri, Osaka" are still split by an old version. What we mark in addition is mostly in footnotes
+(34 %), in the text (31 %: formulas, foreign words and measurements that come from templates, and
+colons and semicolons, which the original leaves out) and in tables (21 %). It makes no difference
+whether MediaWiki uses its old parser or the new one (Parsoid).
 
 **Options:**
 - **A.** Accept that the marks are not exactly the same as the original's.
@@ -120,6 +136,25 @@ API.md §9 already said how this should work. Where it left something open, I ch
 - **Nothing is written to disk,** as API.md said. Would you rather keep sandboxes and drafts on disk?
   It would save about half a second for each page that was not asked for recently. The files are small,
   but they would contain the drafts of users until somebody deletes them. I would leave it.
+
+---
+
+## 2026-12-24 — Sandboxes that were emptied [non-blocking]
+
+**Context:** WikiWho ignores a revision as vandalism if it leaves fewer than 1,000 characters of a
+page that had more, and at least 40 % are gone. In a sandbox, this is often what its owner wants: the
+draft has moved to an article, and the next one begins. Until that one has 1,000 characters, we say
+"detected as vandalism", like for articles, and the Dashboard shows the page without colors. It
+happened with the first two sandboxes that I tried, `Wikipedia:Sandbox` and `Draft:Sandbox`.
+
+**Options:**
+- **A.** Leave it. The same rules for all pages, and there is not much text to color anyway.
+- **B.** Do not look for mass deletions in pages that are not articles. Text that somebody deletes and
+  somebody else restores keeps its authors in any case. The original does not have these pages, so
+  there is nothing to agree with.
+
+**Recommendation:** **B**. It is a small change, but the rules for vandalism are your decision, so
+**A** is what is there now.
 
 ---
 

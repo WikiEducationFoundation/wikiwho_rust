@@ -14,7 +14,7 @@ There are other versions of it around, so the version matters:
 | Merged | Commit | What it does |
 |---|---|---|
 | 2026-06-08 | `c3fa64d` | The original for the last time: words are matched with `difflib.Differ` |
-| 2026-06-28 | `38f4117` | Another way to match words, which pays attention to markup and moved passages. The last version used by the service's archived GitHub repository |
+| 2026-06-28 | `38f4117` | Another way to match words, which pays attention to markup and moved passages. Production's code used this one in December 2026 |
 | 2026-08-18 | `1d1d99c` | Improvements to it |
 | 2026-09-11 | `9f640ce` | More of them, the largest one being the attention to structure (§5). **This is what we implement** |
 
@@ -23,8 +23,14 @@ There are other versions of it around, so the version matters:
 The first Rust version, the spike of May 2026, implemented the original. In the
 latest revisions of 19 articles, it finds another origin than the current reference
 for 11 % of the tokens. So the two cannot be mixed: whatever was analysed with one
-version has to be analysed again with the other. This applies to production's pickles
-as well, which is why its answers can differ from ours (see §9).
+version has to be analysed again with the other.
+
+**Production does not do that.** It adds new revisions to what older versions have
+computed, so its answers can differ from ours, and from those of any single version. In
+December 2026, we compared its answers for the 19 articles (98,428 tokens) with all of
+them. For 98.7 % of the tokens it named the same origin as the version of May, for 89.7 %
+the same as the one of June or as ours. The version of June and ours have the same origin
+for 99 %.
 
 When the reference changes again:
 
