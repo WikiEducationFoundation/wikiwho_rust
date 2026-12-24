@@ -126,5 +126,22 @@ loads the whole history of a page into memory, however long it is, so do not ask
 The server's clone of this repository has only `main`, so `--ref` with a branch failed there.
 `redeploy.sh` now gets the rest, and the steps in DEPLOY.md were tried on an imitation of the server.
 
+**Also decided by Sage on that day:** the Dashboard can ask for what was written since a course began
+(`since`, API.md §10). The algorithm is the same, it just starts later.
+
+- Against the original's own code, which was only given this part of each history: 2,132 more answers
+  for 19 articles and the same pages as sandboxes, with three times in `since`, no difference
+  (`scripts/reference_answers.py`, 2,852 in all).
+- Compared with the whole history, for 266 simulated courses in the 19 articles: of 1,379,168 tokens,
+  1,436 old ones are credited to whoever restored them, and 705 new ones to somebody else. With only
+  one older revision instead of 20, it is 3,422 and 843, with 50 it is 1,017 and 647.
+- First request, with 100 ms for each one to Wikipedia: Splatoon 3 0.32 s instead of 1.47 s, Through
+  the Looking-Glass 0.26 s instead of 1.35 s (120 days, 22 and 13 revisions). An artificial article
+  with 27,400 revisions of 14 KB: 0.9 s and 11 MB of memory for a course that began two weeks before,
+  with 62 revisions, and 83 s if all of them are needed. The imitation of Wikipedia is slow with that.
+- The Dashboard needs the changes in README.md for this. They were tried in its real viewer (`f097cd2`).
+  If somebody only wrote something before the course, the legend says that no text is attributed to them.
+- Production ignores the parameter: one article, the same answer with and without it.
+
 **Next session likely starts with:** trying it on Wikimedia Cloud (DEPLOY.md), and comparing a few
 hundred pages with production from there (`scripts/compare_servers.py`).

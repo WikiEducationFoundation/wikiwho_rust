@@ -62,7 +62,8 @@ The endpoint Impact Visualizer uses.
 - `in` — include `in` (inbound) field
 - `out` — include `out` (outbound) field
 
-A parameter `window=` limits how much of the history is analysed. It is new, see §9.
+The parameters `window=` (§9) and `since=` (§10) limit how much of the history is analysed.
+They are new.
 
 Reference implementation: `WikiwhoApiView.get_rev_content_by_rev_id`
 (`api/views.py:313`), parameter parsing in
@@ -208,6 +209,7 @@ send `0` as the rev_id if they want the latest revision:
 - `origin=*` — historically a CORS workaround. The consumers send it, but it has no
   effect.
 - `window=` — see §9.
+- `since=` — see §10. This one is for the Dashboard.
 
 **Response (200, success):**
 
@@ -349,8 +351,8 @@ later as it was keeps its author.
 
 #### Additional fields
 
-If a page is not an article, or if there is a `window`, the answer has four more fields.
-Otherwise it has exactly those of the original.
+If a page is not an article, or if there is a `window` or `since`, the answer has four more
+fields. Otherwise it has exactly those of the original.
 
 ```json
 {
@@ -385,6 +387,27 @@ times smaller and only made when somebody asks. But it is also quick to analyse 
 pages again, and the drafts of users do not have to be kept anywhere for longer than
 necessary. To store them, change `App::scope` in `crates/wikiwho-server/src/app.rs`. The
 format does not depend on the namespace.
+
+### 10. Only what was written since a certain time
+
+To show who wrote what during a course, the Dashboard does not need to know anything older.
+So it can add the start of the course to a URL, for articles and all other pages:
+
+`GET /en/whocolor/v1.0.0-beta/Climate%20change/0/?origin=*&since=2026-08-20T00:00:00.000Z`
+
+`since` is a time like this one, in UTC, with or without fractions of a second, or just a
+day (`2026-08-20`). The other endpoints have it, too. It cannot be combined with `window`.
+
+- **Whatever is older belongs to nobody.** It has an empty editor, like text from before a
+  window (§9), and so do the older revisions themselves.
+- **Only the revisions since then are analysed, and the 20 before.** These are there to
+  recognize old text that somebody had deleted shortly before, and that comes back later.
+  If it was deleted even earlier, whoever restores it is taken for its author.
+- **It has no effect if there are more than 2000 revisions since then.** The answer is the
+  same as without it, and takes as long.
+- If a `rev_id` is given, later revisions do not matter. If it is older than `since`,
+  everything belongs to nobody.
+- There are the same additional fields as in §9, and the result is not stored on disk.
 
 ## How long it takes
 
@@ -436,7 +459,7 @@ The current URL patterns have several gotchas; mirror them:
 | 200 | Success. For WhoColor also "still processing" and "vandalism", with `success: false` in the body |
 | 301 | The slash at the end is missing |
 | 400 | There is no such page or revision, or there is too much of it: more than 10,000 revisions for `window=full`, or more than 30 million tokens in the whole history |
-| 404 | The path or the `window` makes no sense: `{"Error": "Not found."}` |
+| 404 | The path, `window` or `since` makes no sense: `{"Error": "Not found."}` |
 | 408 | `rev_content` took more than 240 seconds. The work goes on |
 | 429 | Too many requests (from nginx) |
 | 500 | A bug: "Something went wrong on our side." There is more in the log |
@@ -479,12 +502,17 @@ them. Here, they return 404.)
 ## Validation
 
 - `scripts/reference_answers.py` compares the answers of a running server with what the
-  original's own Python code would send. It was run with 720 requests for the 19 articles
+  original's own Python code would send. It was run with 2,852 requests for the 19 articles
   of the reference's tests, and for the same pages in the User namespace: rev_content with
   and without all properties, and WhoColor, for the latest and for older revisions,
-  including rejected ones. **There was no difference**, except for the HTML, which has its
-  own checks (PLAN.md §4.6). For the User pages, the original was told to accept mass
-  deletions as well (§9).
+  including rejected ones, with the whole history and with three different times in
+  `since`. **There was no difference**, except for the HTML, which has its own checks
+  (PLAN.md §4.6). For the User pages, the original was told to accept mass deletions as well
+  (§9). For `since`, it was given the same part of the history as our server uses (§10).
+- How much does it matter that `since` leaves out the earlier history? In 266 simulated
+  courses in these articles, 99.84 % of 1,379,168 tokens had the same author as with the
+  whole history, or nobody if they were older than the course. Two thirds of the rest is old
+  text that somebody restored during the course.
 - `scripts/compare_servers.py` asks two servers for the same pages, and compares the
   answers and the time they take. This is for production and this server, before and
   during the migration. They will not agree completely: production has analysed most

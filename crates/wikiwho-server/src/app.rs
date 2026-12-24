@@ -18,7 +18,7 @@ use crate::answers::{self, Properties};
 use crate::cache::Cache;
 use crate::config::Config;
 use crate::http::compress;
-use crate::pages::{Analysis, Error, Found, LONGEST, Pages, Scope, Wiki};
+use crate::pages::{Analysis, Error, Found, LONGEST, Pages, Scope, Start, Wiki};
 use crate::question::{Kind, Question, Window};
 
 /// Without a given window, analyse so many revisions of pages that are not
@@ -243,8 +243,14 @@ impl App {
         let found = self.find(&wiki.client, question).await?;
         let rev_id = question.rev_id.unwrap_or(found.info.latest);
         seen.store(rev_id, Relaxed);
-        let scope = self.scope(question, &wiki, &found, rev_id);
-        let analysis = self.pages.get(&wiki, &found, scope, rev_id).await?;
+        let mut scope = self.scope(question.window, &wiki, &found, rev_id);
+        let mut analysis = self.pages.get(&wiki, &found, scope, rev_id).await;
+        if let (Some(Window::Since(_)), Err(Error::TooLong)) = (question.window, &analysis) {
+            // That much is worth keeping on disk, so do as usual.
+            scope = self.scope(None, &wiki, &found, rev_id);
+            analysis = self.pages.get(&wiki, &found, scope, rev_id).await;
+        }
+        let analysis = analysis?;
         self.known.insert((question.wiki.clone(), question.page.clone()), (), 1);
         Ok(Subject { wiki, found, scope, analysis, rev_id })
     }
@@ -274,19 +280,24 @@ impl App {
         Ok(found.filter(|found| found.info == info).unwrap_or(Found { info, recent, since }))
     }
 
-    fn scope(&self, question: &Question, wiki: &Wiki, found: &Found, rev_id: u64) -> Scope {
-        let size = match (question.window, found.info.namespace) {
+    fn scope(&self, window: Option<Window>, wiki: &Wiki, found: &Found, rev_id: u64) -> Scope {
+        let start = match (window, found.info.namespace) {
             (None, 0) => return Scope::Stored,
             (Some(Window::Full), _) => return Scope::Full,
-            (Some(Window::Revisions(size)), _) => size,
-            (None, _) => WINDOW,
+            (Some(Window::Revisions(size)), _) => Start::Last(size),
+            (Some(Window::Since(time)), _) => Start::Since(time),
+            (None, _) => Start::Last(WINDOW),
         };
-        let latest = &found.recent.revisions[..size.min(found.recent.revisions.len())];
-        let is_recent = rev_id == found.info.latest || latest.iter().any(|revision| revision.id == rev_id);
-        if is_recent || self.pages.has(wiki, &found.info, Scope::Latest(size), rev_id) {
-            Scope::Latest(size)
+        let recent = &found.recent.revisions;
+        let is_recent = |count| recent.iter().take(count).any(|revision| revision.id == rev_id);
+        let up_to_now = Scope::Part(start, None);
+        if rev_id == found.info.latest
+            || start.count(recent).is_ok_and(is_recent)
+            || self.pages.has(wiki, &found.info, up_to_now, rev_id)
+        {
+            up_to_now
         } else {
-            Scope::Until(size, rev_id)
+            Scope::Part(start, Some(rev_id))
         }
     }
 }

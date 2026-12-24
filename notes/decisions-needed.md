@@ -47,6 +47,13 @@ whole blocks. Like other windows, the result only stays in memory, so the Dashbo
 disk. What participants wrote before the course would not be highlighted any more. Other consumers
 still need the whole history.
 
+> **Resolved 2026-12-24:** chose **A** (Sage: "yes please"). See API.md §10. Instead of whole blocks, the
+> server reads exactly 20 revisions from before that time, so that the answer does not depend on how many
+> there are after it. "Cost nothing extra" was wrong for articles of more than 80 KB, because a block has
+> at most 4 MB of text. In the same 266 courses, 99.84 % of 1,379,168 tokens have the same author as with
+> the whole history, or nobody. With whole blocks it was 99.85 %. If there are more than 2000 revisions
+> since then, the whole history is read, and kept on disk, as without `since`.
+
 ---
 
 ## 2026-12-24 — Which version of WikiWho to match [non-blocking]

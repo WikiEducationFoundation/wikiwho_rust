@@ -1,6 +1,6 @@
 //! What is asked for by a URL.
 
-use wikiwho_mwclient::PageRef;
+use wikiwho_mwclient::{PageRef, time};
 
 use crate::answers::Properties;
 
@@ -24,11 +24,14 @@ pub enum Kind {
 /// Analyse only a part of the history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Window {
+    /// So many revisions.
     Revisions(usize),
+    /// Only what was written since this time matters.
+    Since(i64),
     Full,
 }
 
-/// No window can be larger than this, except for a full one.
+/// The most revisions that a window can ask for, except for a full one.
 pub const LARGEST_WINDOW: usize = 2000;
 
 impl Question {
@@ -50,10 +53,14 @@ impl Question {
             pairs.filter(|pair| pair.0 == name).map(|pair| pair.1).next_back()
         };
         let is_true = |name: &str| parameter(name) == Some("true");
-        let window = match parameter("window") {
-            Some("full") => Some(Window::Full),
-            Some(number) => Some(Window::Revisions(number.parse::<usize>().ok()?.clamp(1, LARGEST_WINDOW))),
-            None => None,
+        let window = match (parameter("window"), parameter("since")) {
+            (None, None) => None,
+            (Some("full"), None) => Some(Window::Full),
+            (Some(number), None) => {
+                Some(Window::Revisions(number.parse::<usize>().ok()?.clamp(1, LARGEST_WINDOW)))
+            }
+            (None, Some(time)) => Some(Window::Since(moment(&decode(time))?)),
+            (Some(_), Some(_)) => return None,
         };
         let number = |text: &str| text.parse::<u64>().ok();
         let (kind, page, rev_id) = match service {
@@ -111,6 +118,21 @@ fn split_title(path: &str) -> (String, Option<u64>) {
         return (decode(title), Some(rev_id).filter(|&id| id != 0));
     }
     (decode(path), None)
+}
+
+/// The beginning of a day like `2026-08-20`, or a time on it like
+/// `2026-08-20T09:30:00Z` or `2026-08-20T09:30:00.000Z`.
+fn moment(text: &str) -> Option<i64> {
+    let time = match text.split_once('.') {
+        None if text.len() == 10 => format!("{text}T00:00:00Z"),
+        None => text.to_owned(),
+        Some((time, rest)) => {
+            let digits = rest.strip_suffix('Z')?;
+            digits.bytes().all(|b| b.is_ascii_digit()).then(|| format!("{time}Z"))?
+        }
+    };
+    // There is no 30 February.
+    time::parse(&time).filter(|&seconds| time::format(seconds) == time)
 }
 
 /// Resolve percent encoding.
@@ -191,5 +213,31 @@ mod tests {
         assert_eq!(ask("window=full").unwrap().window, Some(Window::Full));
         assert_eq!(ask("window=some"), None);
         assert_eq!(ask("windows").unwrap().window, None);
+    }
+
+    #[test]
+    fn times() {
+        let ask = |query| Question::parse("/en/whocolor/v1.0.0-beta/Fox/0/", query);
+        let since = |time| Some(Some(Window::Since(time)));
+        for (query, expected) in [
+            ("since=2026-08-20", since(1_787_184_000)),
+            ("since=2026-08-20T09:30:01Z", since(1_787_218_201)),
+            ("origin=*&since=2026-08-20T09%3A30%3a01.000Z", since(1_787_218_201)),
+            ("since=1969-12-31", since(-86_400)),
+            ("", Some(None)),
+            ("since=", None),
+            ("since=undefined", None),
+            ("since=2026-02-30", None),
+            ("since=2026-08-20T24:00:00Z", None),
+            ("since=2026-08-20T09:30:01", None),
+            ("since=2026-08-20T09:30:01.5", None),
+            ("since=2026-08-20T09:30:01.x5Z", None),
+            ("since=2026-08-20T09:30:01%2B02:00", None),
+            ("since=20260820", None),
+            ("since=2026-08-2%E5", None),
+            ("since=2026-08-20&window=100", None),
+        ] {
+            assert_eq!(ask(query).map(|question| question.window), expected, "{query}");
+        }
     }
 }

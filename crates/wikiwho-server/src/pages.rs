@@ -19,6 +19,7 @@ use wikiwho_mwclient::{Client, Listing, Order, PageInfo, RevisionInfo};
 use wikiwho_storage::Store;
 
 use crate::cache::{Cache, lock};
+use crate::question::LARGEST_WINDOW;
 use crate::supply::{self, Rest, Source, supply};
 
 /// Jobs that run at the same time. Some need a lot of memory.
@@ -27,6 +28,10 @@ const JOBS: usize = 32;
 const MOST_JOBS: usize = 1000;
 /// `window=full` is refused for pages with more revisions than this.
 pub const LONGEST: usize = 10_000;
+/// If only what was written since a certain time matters, look at so many older
+/// revisions as well. Otherwise, whoever restores what was deleted shortly before
+/// that time would be taken for its author.
+const BEFORE: usize = 20;
 /// Give up if there are more tokens in the history of a page. No article comes
 /// close to this, but somebody could try.
 const MOST_TOKENS: usize = 30_000_000;
@@ -37,7 +42,7 @@ pub enum Error {
     NoPage,
     #[error("there is no revision {0} of this page")]
     NoRevision(u64),
-    #[error("the page has more than {LONGEST} revisions")]
+    #[error("there are too many revisions")]
     TooLong,
     #[error("the page has more than {MOST_TOKENS} tokens")]
     TooLarge,
@@ -104,10 +109,32 @@ pub enum Scope {
     Stored,
     /// All, but only if there are not too many.
     Full,
-    /// So many of the latest ones, and whatever is added later.
-    Latest(usize),
-    /// So many, of which the last one has this id.
-    Until(usize, u64),
+    /// Some, of which the last one has this id. If there is none, they go on to
+    /// the latest one, and include whatever is added later.
+    Part(Start, Option<u64>),
+}
+
+/// Where a part of a history begins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Start {
+    /// So many revisions before its end.
+    Last(usize),
+    /// At this time. It does not matter who wrote what was there before.
+    Since(i64),
+}
+
+impl Start {
+    /// How many of these revisions, newest first, belong to such a part? If the
+    /// answer is more than there are, the list has to go on.
+    pub fn count(self, revisions: &[RevisionInfo]) -> Result<usize, Error> {
+        match self {
+            Self::Last(count) => Ok(count),
+            Self::Since(time) => {
+                let since = revisions.iter().take_while(|revision| revision.timestamp >= time).count();
+                if since > LARGEST_WINDOW { Err(Error::TooLong) } else { Ok(since + BEFORE) }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -166,6 +193,8 @@ type Outcome = Result<Arc<Analysis>, Error>;
 pub struct Pages {
     store: Store,
     memory: Cache<Key, Arc<Analysis>>,
+    /// Where there were too many revisions. There will not be fewer.
+    too_long: Cache<Key, ()>,
     /// Where to learn about the outcome of the running jobs.
     jobs: Mutex<HashMap<Key, watch::Receiver<Option<Outcome>>>>,
     limit: Semaphore,
@@ -185,6 +214,7 @@ impl Pages {
         Self {
             store,
             memory: Cache::new(memory),
+            too_long: Cache::new(10_000),
             jobs: Mutex::default(),
             limit: Semaphore::new(JOBS),
             writing: Default::default(),
@@ -210,6 +240,9 @@ impl Pages {
         let key = Key::new(wiki, &found.info, scope);
         if let Some(known) = self.memory.get(&key).filter(|known| known.covers(wanted)) {
             return Ok(known);
+        }
+        if self.too_long.get(&key).is_some() {
+            return Err(Error::TooLong);
         }
         loop {
             // A running job may not know about the latest revision yet, but one
@@ -333,11 +366,16 @@ impl Pages {
         }
 
         let (start, since) = (Instant::now(), found.since);
-        let plan = Plan::new(&wiki.client, &key, found, known).await?;
+        let plan = Plan::new(&wiki.client, &key, found, known).await.inspect_err(|error| {
+            if matches!(error, Error::TooLong) {
+                self.too_long.insert(key.clone(), (), 1);
+            }
+        })?;
         let since = plan.known.as_ref().map_or(since, |known| since.min(known.since));
         let mut batches = pin!(supply(wiki, key.page_id, plan.listed, plan.rest));
+        let for_work = key.clone();
         let mut work =
-            spawn_blocking(move || Work::new(plan.known.as_deref(), plan.complete, key.is_article)).await?;
+            spawn_blocking(move || Work::new(plan.known.as_deref(), plan.complete, &for_work)).await?;
         let mut failure = None;
         while let Some(batch) = batches.next().await {
             match batch {
@@ -436,8 +474,10 @@ impl Plan {
             }
             info!("{} {}: the history has changed", key.wiki, key.page_id);
         }
-        let (limit, until) = match key.scope {
-            Scope::Stored if recent.next.is_none() && !recent.revisions.is_empty() => (usize::MAX, None),
+        let (start, until) = match key.scope {
+            Scope::Stored if recent.next.is_none() && !recent.revisions.is_empty() => {
+                (Start::Last(usize::MAX), None)
+            }
             Scope::Stored => {
                 // Start analysing before we have listed everything.
                 return Ok(Self {
@@ -447,26 +487,26 @@ impl Plan {
                     rest: Some(Rest::default()),
                 });
             }
-            Scope::Full => (LONGEST, None),
-            Scope::Latest(limit) => (limit, None),
-            Scope::Until(limit, until) => (limit, Some(until)),
+            Scope::Full => (Start::Last(LONGEST), None),
+            Scope::Part(start, until) => (start, until),
         };
         if until.is_some() || recent.revisions.is_empty() {
             recent = client.history(key.page_id, Order::NewestFirst, until, None).await?;
         }
         let Listing { revisions: mut listed, mut next } = recent;
-        while listed.len() < limit
+        while listed.len() < start.count(&listed)?
             && let Some(from) = next
         {
             let mut more = client.history(key.page_id, Order::NewestFirst, until, Some(&from)).await?;
             listed.append(&mut more.revisions);
             next = more.next;
         }
-        let complete = next.is_none() && listed.len() <= limit;
+        let count = start.count(&listed)?;
+        let complete = next.is_none() && listed.len() <= count;
         if key.scope == Scope::Full && !complete {
             return Err(Error::TooLong);
         }
-        listed.truncate(limit);
+        listed.truncate(count);
         listed.reverse();
         Ok(Self { known: None, complete, listed, rest: None })
     }
@@ -505,17 +545,24 @@ struct Work {
     latest: u64,
     complete: bool,
     is_article: bool,
+    /// Earlier editors do not matter.
+    since: Option<i64>,
     /// Number of revisions, including those we could not see.
     added: usize,
 }
 
 impl Work {
-    fn new(known: Option<&Analysis>, complete: bool, is_article: bool) -> Self {
+    fn new(known: Option<&Analysis>, complete: bool, key: &Key) -> Self {
         let (analyzer, latest) = match known {
             Some(known) => (Analyzer::resume(known.page.clone()), known.latest),
             None => (Analyzer::new(), 0),
         };
-        Self { analyzer, texts: VecDeque::new(), latest, complete, is_article, added: 0 }
+        let since = match key.scope {
+            Scope::Part(Start::Since(time), _) => Some(time),
+            _ => None,
+        };
+        let is_article = key.is_article;
+        Self { analyzer, texts: VecDeque::new(), latest, complete, is_article, since, added: 0 }
     }
 
     fn add(mut self, batch: Vec<supply::Revision>) -> Self {
@@ -529,8 +576,9 @@ impl Work {
             };
             if let Some(text) = text.clone() {
                 let RevisionInfo { id: rev_id, timestamp, mut editor, minor_with_comment, .. } = info;
-                if !self.complete && self.analyzer.page().revisions.is_empty() {
-                    // This is the work of everybody who came before.
+                // The first one is the work of everybody who came before.
+                let is_by_many = !self.complete && self.analyzer.page().revisions.is_empty();
+                if is_by_many || self.since.is_some_and(|since| timestamp < since) {
                     editor = Editor::default();
                 }
                 // Whoever empties a sandbox is no vandal.

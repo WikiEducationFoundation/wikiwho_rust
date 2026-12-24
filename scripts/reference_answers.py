@@ -17,6 +17,10 @@ The imitation has each page a second time, in the User namespace. For those, the
 original is told not to look for mass deletions, because we do not do that either
 for pages that are not articles.
 
+Everything is done again for what was written since a certain time, for several of
+those. Then the original only gets that part of the history and the 20 revisions
+before, and is told to forget who made the earlier ones.
+
 Needs python-dateutil.
 """
 import argparse, hashlib, json, math, sys, urllib.error, urllib.parse, urllib.request
@@ -27,6 +31,8 @@ from reference_dump import load
 PARAMETERS = ['o_rev_id', 'editor', 'token_id', 'in', 'out']
 # What the original does not have.
 ADDITIONAL = ['namespace', 'ephemeral', 'window_start_rev_id', 'window_revisions']
+# So much of a history is older than the times that we ask for.
+SHARES = [0.3, 0.6, 0.9]
 
 
 def get(url):
@@ -35,6 +41,14 @@ def get(url):
             return answer.status, json.load(answer)
     except urllib.error.HTTPError as error:
         return error.code, json.load(error)
+
+
+def since(history, share):
+    """When was the revision made that has this share of the others before it? And
+    what does the server look at if only what was written since then matters?"""
+    start = history[int(len(history) * share)]['timestamp']
+    first = next(i for i, revision in enumerate(history) if revision['timestamp'] >= start)
+    return start, history[max(0, first - 20):]
 
 
 def whocolor(wikiwho, names, rev_id, title):
@@ -58,9 +72,10 @@ def whocolor(wikiwho, names, rev_id, title):
 
 
 def difference(ours, theirs, path=''):
-    """Where they differ, if anywhere. Ages may differ a little."""
+    """Where they differ, if anywhere. The server repeats its answers for 10 minutes, and
+    so long the ages of words may be out of date."""
     if isinstance(theirs, float) and isinstance(ours, (int, float)):
-        return None if abs(ours - theirs) < (120 if theirs > 1000 else 1e-9) else (path, ours, theirs)
+        return None if abs(ours - theirs) < (700 if theirs > 1000 else 1e-9) else (path, ours, theirs)
     if type(ours) is not type(theirs):
         return path, ours, theirs
     if isinstance(theirs, dict):
@@ -93,29 +108,38 @@ def main():
         pages.append((title, page_id, True, history))
         history = [dict(revision, revid=revision['revid'] + 10**10) for revision in history]
         pages.append((f'User:Example/{title}', page_id + 10**6, False, history))
+    questions = []
+    for title, page_id, is_article, history in pages:
+        questions.append((title, page_id, is_article, '', history, '' if is_article else 'window=2000'))
+        for start, part in (since(history, share) for share in SHARES):
+            questions.append((title, page_id, is_article, start, part, f'since={start}'))
 
     checked = different = 0
     longest = algorithm.PREVIOUS_LENGTH
-    for title, page_id, is_article, history in pages:
+    for title, page_id, is_article, start, history, option in questions:
         algorithm.PREVIOUS_LENGTH = longest if is_article else math.inf
-        window = '' if is_article else 'window=2000'
         wikiwho = Wikiwho(title)
         wikiwho.page_id = page_id
         wikiwho.analyse_article(history)
+        for revision in wikiwho.revisions.values():
+            if revision.timestamp < start:
+                revision.editor = ''
         names = {str(r['userid']): r['user'] for r in history if r.get('userid')}
+        times = {r['revid']: r['timestamp'] for r in history}
 
         def check(what, query, theirs):
             nonlocal checked, different
-            ours = get(f'{a.url}/en/{query}{window}')
+            ours = get(f'{a.url}/en/{query}{option}')
             if isinstance(ours[1], dict):
-                for key in ['extended_html'] if is_article else ['extended_html', *ADDITIONAL]:
+                for key in ['extended_html', *ADDITIONAL] if option else ['extended_html']:
                     ours[1].pop(key, None)
             checked += 1
             if found := difference(list(ours), json.loads(json.dumps(list(theirs)))):
                 different += 1
-                print(f'{title} {what}: {str(found)[:300]}')
+                print(f'{title} {what} {option}: {str(found)[:300]}')
 
-        accepted = wikiwho.ordered_revisions
+        accepted = [rev_id for rev_id in wikiwho.ordered_revisions if times[rev_id] >= start]
+        rejected = [rev_id for rev_id in wikiwho.spam_ids if times[rev_id] >= start]
         step = max(1, len(accepted) // a.revisions)
         quoted = urllib.parse.quote(title, safe='')
         for i, rev_id in enumerate(accepted[::-step]):
@@ -124,7 +148,7 @@ def main():
             theirs = wikiwho.get_revision_content([rev_id], wanted)
             check(rev_id, f'api/v1.0.0-beta/rev_content/rev_id/{rev_id}/?{query}&', (200, theirs))
             check(rev_id, f'whocolor/v1.0.0-beta/{quoted}/{rev_id}/?', (200, whocolor(wikiwho, names, rev_id, title)))
-        for rev_id in list(wikiwho.spam_ids)[:a.revisions]:
+        for rev_id in rejected[:a.revisions]:
             theirs = wikiwho.get_revision_content([rev_id], [])
             check(rev_id, f'api/v1.0.0-beta/rev_content/rev_id/{rev_id}/?', (400, theirs))
             theirs = {'info': f'Requested revision ({rev_id}) is detected as vandalism by WikiWho.',

@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::task::JoinHandle;
 use wikiwho_mwclient::fake::{Page, Revision, Wiki};
+use wikiwho_mwclient::time;
 use wikiwho_server::{App, Config, router, watch};
 
 const ALL: &str = "o_rev_id=true&editor=true&token_id=true&in=true&out=true";
@@ -93,6 +94,9 @@ async fn start(config: &Config) -> (Arc<App>, String, JoinHandle<()>) {
     (app, url, watching)
 }
 
+/// When all pages begin.
+const START: i64 = 1_700_000_000;
+
 /// A page to which Ann, who has an account, and somebody without one contribute
 /// in turns, one per minute.
 fn page(id: u64, namespace: i64, title: &str, texts: impl IntoIterator<Item = impl Into<String>>) -> Page {
@@ -108,7 +112,7 @@ fn add(page: &mut Page, text: impl Into<String>) {
     let user = if i.is_multiple_of(2) { (5, "Ann".to_owned()) } else { (0, "1.2.3.4".to_owned()) };
     page.revisions.push(Revision {
         id: page.id * 100_000 + 1 + i,
-        timestamp: 1_700_000_000 + 60 * i as i64,
+        timestamp: START + 60 * i as i64,
         user: Some(user),
         text: Some(text.into()),
         ..Revision::default()
@@ -120,6 +124,16 @@ const FOX: [&str; 4] = ["Red fox.", "Red fox jumps.", "Fox jumps.", "Red fox jum
 /// `n` revisions of a list, each of which adds an item.
 fn list(n: usize) -> impl Iterator<Item = String> {
     (1..=n).map(|n| (1..=n).map(|i| format!("* item{i}\n")).collect())
+}
+
+/// Where the analysis begins, and how many revisions it includes.
+fn window(answer: &Value) -> (Value, Value) {
+    (answer["window_start_rev_id"].clone(), answer["window_revisions"].clone())
+}
+
+/// Who wrote each token, in an answer with colors.
+fn classes(answer: &Value) -> Vec<&str> {
+    answer["tokens"].as_array().unwrap().iter().map(|token| token[5].as_str().unwrap()).collect()
 }
 
 #[tokio::test]
@@ -347,14 +361,12 @@ async fn long_histories_are_seen_through_a_window() {
     wiki.add(page(3, 2, "User:Ann/list", list(1200)));
     let setup = Setup::new(wiki).await;
     let path = "/en/whocolor/v1.0.0-beta/User:Ann/list/";
-    let window = |answer: &Value| (answer["window_start_rev_id"].clone(), answer["window_revisions"].clone());
 
     let answer = setup.success(path).await;
     assert_eq!(window(&answer), (json!(300_701), json!(500)));
     // Two tokens per item. The text of the first 701 revisions belongs to
     // nobody, because we do not know who wrote it.
-    let editors: Vec<&str> =
-        answer["tokens"].as_array().unwrap().iter().map(|token| token[5].as_str().unwrap()).collect();
+    let editors = classes(&answer);
     assert_eq!(editors.iter().filter(|class| class.is_empty()).count(), 2 * 701);
     assert_eq!(answer["present_editors"][0], json!(["", "", 100.0 * 701.0 / 1200.0]));
     assert_eq!(answer["revisions"]["300701"][2], "");
@@ -401,6 +413,122 @@ async fn full_windows_are_limited() {
     assert!(answer["Error"].as_str().unwrap().contains("more than 10000 revisions"), "{answer}");
     let answer = setup.success("/en/api/v1.0.0-beta/rev_content/Wikipedia:Less_noise/?window=full").await;
     assert_eq!(answer["window_revisions"], 10_000);
+}
+
+/// This is what the Dashboard needs for a course.
+#[tokio::test]
+async fn only_what_was_written_since_a_time() {
+    let wiki = Wiki::default();
+    wiki.add(page(1, 0, "Red fox", list(1000)));
+    let setup = Setup::new(wiki).await;
+    let path = "/en/whocolor/v1.0.0-beta/Red_fox";
+    // The time of revision 100901, as the Dashboard writes it.
+    let since = time::format(START + 60 * 900).replace(':', "%3A").replace('Z', ".000Z");
+    let since = format!("?origin=*&since={since}");
+
+    let answer = setup.success(&format!("{path}/0/{since}")).await;
+    assert_eq!(setup.requests(), (1, 3, 1), "120 texts, 50 at a time");
+    assert_eq!(window(&answer), (json!(100_881), json!(120)), "20 revisions are from before");
+    // There are two tokens per item.
+    let editors = classes(&answer);
+    let (old, new) = editors.split_at(2 * 900);
+    assert!(old.iter().all(|class| class.is_empty()));
+    assert_eq!(new[..4], ["5", "5", ANON, ANON]);
+    assert_eq!(new.iter().filter(|&&class| class == "5").count(), 100);
+    assert_eq!(
+        answer["present_editors"],
+        json!([["", "", 90.0], ["Ann", "5", 5.0], ["0|1.2.3.4", ANON, 5.0]])
+    );
+    let revision = |i: i64| answer["revisions"][(100_001 + i).to_string()].clone();
+    assert_eq!(revision(899), json!([time::format(START + 60 * 899), 100_899, "", ""]));
+    assert_eq!(revision(900), json!([time::format(START + 60 * 900), 100_900, "5", "Ann"]));
+
+    // What we have is used again, for this revision and others.
+    assert_eq!(window(&setup.success(&format!("{path}/100950/{since}")).await), (json!(100_881), json!(120)));
+    assert_eq!(setup.requests().1, 0);
+    setup.wiki.edit(1, |page| add(page, list(999).last().unwrap() + "* new\n"));
+    let answer = setup.success(&format!("{path}/101001/{since}")).await;
+    assert_eq!(window(&answer), (json!(100_881), json!(121)));
+    assert_eq!(classes(&answer)[2 * 999..], [ANON, "5"]);
+    assert_eq!(setup.requests().1, 1);
+
+    // This one is older than everything that matters.
+    let answer = setup.success(&format!("{path}/100500/{since}")).await;
+    assert_eq!(window(&answer), (json!(100_481), json!(20)));
+    assert_eq!(answer["present_editors"], json!([["", "", 100.0]]));
+    // Nothing happened since then.
+    let answer = setup.success(&format!("{path}/0/?since=2123-01-01")).await;
+    assert_eq!(window(&answer), (json!(100_982), json!(20)));
+    assert_eq!(answer["present_editors"], json!([["", "", 100.0]]));
+
+    assert_eq!(setup.get(&format!("{path}/0/?since=yesterday")).await.0, 404);
+    setup.app.finish().await;
+    assert!(walk(&setup.config.storage).is_empty(), "only whole histories are worth a file");
+}
+
+/// Whoever restores a word did not write it, even if that was before the time that
+/// we are asked about.
+#[tokio::test]
+async fn old_text_that_comes_back_stays_old() {
+    let wiki = Wiki::default();
+    wiki.add(page(1, 0, "Red fox", FOX));
+    let setup = Setup::new(wiki).await;
+    let data = format!("/en/api/v1.0.0-beta/rev_content/Red_fox/?{ALL}");
+    let mut full = setup.success(&data).await;
+    for (minutes, known) in [
+        // "Red fox jumps." The word "red" had been missing for a while.
+        (-1, [true, true, true, true]),
+        (0, [true, true, true, true]),
+        (1, [false, false, true, false]),
+        (2, [false, false, false, false]),
+        (3, [false, false, false, false]),
+        (4, [false, false, false, false]),
+    ] {
+        let since = time::format(START + 60 * minutes);
+        let mut answer = setup.success(&format!("{data}&since={since}")).await;
+        assert_eq!(window(&answer), (json!(null), json!(4)), "we have seen everything");
+        // The rest is the same.
+        let expected = &mut full["revisions"][0]["100004"];
+        let answer = &mut answer["revisions"][0]["100004"];
+        for (i, known) in known.into_iter().enumerate() {
+            let editor = if known { expected["tokens"][i]["editor"].clone() } else { json!("") };
+            assert_eq!(answer["tokens"][i]["editor"], editor, "{since}: {i}");
+            answer["tokens"][i]["editor"] = expected["tokens"][i]["editor"].clone();
+        }
+        if minutes == 4 {
+            assert_eq!(answer["editor"], "");
+            answer["editor"] = expected["editor"].clone();
+        }
+        assert_eq!(answer, expected, "{since}");
+    }
+}
+
+/// Then it is better to have the whole history once and for all.
+#[tokio::test]
+async fn too_much_was_written_since_then() {
+    let wiki = Wiki::default();
+    let noise = |n: usize| (0..n).map(|i| format!("noise {i}"));
+    wiki.add(page(1, 0, "Noise", noise(2101)));
+    wiki.add(page(2, 2, "User:Noise", noise(2101)));
+    let setup = Setup::new(wiki).await;
+    let data = "/en/api/v1.0.0-beta/rev_content";
+    for (title, usual) in [("Noise", json!(null)), ("User:Noise", json!(500))] {
+        // There are 2000 revisions since then,
+        let enough =
+            setup.success(&format!("{data}/{title}/?since={}", time::format(START + 60 * 101))).await;
+        assert_eq!(enough["window_revisions"], 2020);
+        // or one more.
+        let since = time::format(START + 60 * 100);
+        let answer = setup.success(&format!("{data}/{title}/?{ALL}&since={since}")).await;
+        assert_eq!(answer["window_revisions"], usual);
+        assert_eq!(answer, setup.success(&format!("{data}/{title}/?{ALL}")).await);
+        // The next time, we know that at once.
+        setup.requests();
+        setup.success(&format!("{data}/{title}/?editor=true&since={since}")).await;
+        assert_eq!(setup.requests(), (1, 0, 0));
+    }
+    setup.app.finish().await;
+    assert_eq!(walk(&setup.config.storage), ["en/0/1.wwp"]);
 }
 
 #[tokio::test]
@@ -609,7 +737,9 @@ async fn what_is_hidden_later_is_forgotten() {
         (token["o_rev_id"].as_u64().unwrap() % 100_000, token["editor"].as_str().unwrap().to_owned())
     };
     let (before, after) = ((2, "0|1.2.3.4".to_owned()), (3, "5".to_owned()));
-    for path in ["Red_fox/?", "Red_fox/?window=9", "Fox/?", "Reynard/?", "User:Fox/?"] {
+    for path in
+        ["Red_fox/?", "Red_fox/?window=9", "Red_fox/?since=2020-02-20", "Fox/?", "Reynard/?", "User:Fox/?"]
+    {
         assert_eq!(origin(path).await, before, "{path}");
     }
     setup.success("/en/whocolor/v1.0.0-beta/Red_fox/").await;
@@ -642,7 +772,7 @@ async fn what_is_hidden_later_is_forgotten() {
     setup.requests();
     assert_eq!(origin("Fox/?").await, before);
     assert_eq!(setup.requests(), (0, 0, 0), "others are not affected");
-    for path in ["Red_fox/?", "Red_fox/?window=9", "User:Fox/?"] {
+    for path in ["Red_fox/?", "Red_fox/?window=9", "Red_fox/?since=2020-02-20", "User:Fox/?"] {
         assert_eq!(origin(path).await, after, "{path}");
         assert_eq!(setup.requests(), (1, 1, 0));
     }

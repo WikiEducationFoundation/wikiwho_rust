@@ -54,6 +54,33 @@ tried with the Dashboard's real ArticleViewer in a browser.
 The list of languages in `wikiwhoLanguages.js` can be extended if you like. The server
 does not need to be told about new ones.
 
+**The start of the course** makes a big difference for articles with a long history. If the
+Dashboard sends it, the server only has to look at what was written since then
+([API.md](API.md) §10). The viewer has the course at hand, and just needs to pass it on. In
+`app/assets/javascripts/components/common/ArticleViewer/`:
+
+```diff
+ // hooks/useAuthorshipHighlighting.js
+-  article, users, assignedUsers, showArticleFinder,
++  article, course, users, assignedUsers, showArticleFinder,
+-    api.fetchWhocolorHtml(revisionId)
++    api.fetchWhocolorHtml(revisionId, course?.start)
+
+ // authorship/AuthorshipAPI.js
+-  __wikiwhoColorURLTimedRequestPromise(timeout, lastRevisionId) {
++  __wikiwhoColorURLTimedRequestPromise(timeout, lastRevisionId, since) {
++    const sinceParam = since ? `&since=${encodeURIComponent(since)}` : '';
+-        fetch(`${url}?origin=*`, { headers })
++        fetch(`${url}?origin=*${sinceParam}`, { headers })
+-  fetchWhocolorHtml(lastRevisionId) {
++  fetchWhocolorHtml(lastRevisionId, since) {
+-      return this.__wikiwhoColorURLTimedRequestPromise(delaySeconds, lastRevisionId)
++      return this.__wikiwhoColorURLTimedRequestPromise(delaySeconds, lastRevisionId, since)
+```
+
+Then text that participants wrote before the course is not highlighted any more. The present
+service ignores what it does not know, so this can also be changed before the domain.
+
 ## How fast and how small
 
 The original (at the version in [ALGORITHM.md](ALGORITHM.md) §1, with its C helper, on
@@ -82,20 +109,30 @@ The first time, the client had to ask the spike again and again until the page w
 ready, up to 65 times. Now there is always one request. Later, nearly all of the time is
 spent waiting for Wikipedia. Our own part is 20 ms for the largest of these pages.
 
-**Pages with very long histories** are still slow the first time, because all of their
-texts have to be fetched from Wikipedia. In May 2026, that took about 10 minutes for
-articles with 20,000 revisions, and 15 to 30 for Barack Obama. It should be faster now
-that we fetch three blocks of texts at once, but it still takes minutes. Our own part is
-only 4 seconds, for an artificial page with 30,000 revisions of 147 KB. So it makes sense
-to ask for such pages once before anybody else does ([DEPLOY.md](DEPLOY.md)).
+**With the start of the course,** the length of the history does not matter any more. In
+another run of this test, with courses that began 120 days before the last revision, the
+first request for Splatoon 3 took 0.3 s instead of 1.5 s, and those for 18 other articles
+between 0.2 and 0.5 s. On 24 December 2026, Climate change had 27,400 revisions. For a course
+that began on 20 August, the server needs the last 61.
+
+**Pages with very long histories** are still slow the first time if all of it is needed,
+because all of their texts have to be fetched from Wikipedia. In May 2026, that took about
+10 minutes for articles with 20,000 revisions, and 15 to 30 for Barack Obama. It should be
+faster now that we fetch three blocks of texts at once, but it still takes minutes. Our own
+part is only 4 seconds, for an artificial page with 30,000 revisions of 147 KB. So without
+the start of a course, it makes sense to ask for such pages once before anybody else does
+([DEPLOY.md](DEPLOY.md)).
 
 ## Is it correct?
 
 - **Attribution:** no difference to the original in 23,675 random page histories with
   592,286 revisions, nor in the 4,189 revisions of 19 real articles, nor in five pages
   that the server fetched from the real Wikipedia, a user page and a talk page among them.
-- **Answers:** no difference to what the original's own code sends, in 720 requests for
+- **Answers:** no difference to what the original's own code sends, in 2,852 requests for
   the 19 articles and for the same pages as sandboxes.
+- **The start of a course:** For 266 simulated courses in the 19 articles, 99.84 % of the
+  words have the same author as with the whole history, or nobody if they are older than the
+  course. Most of the rest is old text that somebody restored during the course.
 - **Colors:** This part works differently (see below). In 32 articles, production marked
   398,768 words. We mark 99.97 % of them in the same way, and another 50,682, mostly in
   footnotes, tables and what templates show. In 31 pages of Wikimedia Commons, many of
@@ -128,6 +165,8 @@ Not tried yet:
 - Pages in all namespaces work. Of those that are not articles, the 500 latest revisions
   are analysed, unless the client wants more. They are not stored on disk, and whoever
   empties one of them is not taken for a vandal ([API.md](API.md) §9).
+- Clients do not have to ask for the whole history: they can choose a time, or a number of
+  revisions ([API.md](API.md) §9 and §10).
 - Like the original, we forget a page when it is deleted or when one of its revisions is
   hidden. Unlike the original, we also learn about what happened while the server was
   off.

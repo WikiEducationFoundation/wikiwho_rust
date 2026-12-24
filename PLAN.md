@@ -248,9 +248,9 @@ after the other. The original service stays up until the last one has moved.
    90 % of the origins should be the same, because production's data is older
    ([ALGORITHM.md](ALGORITHM.md) §1), but nearly 100 % of what is colored ("found"). Look into
    pages where that is not so.
-3. **Dashboard:** first change the domain on a development or staging server and look at
-   some articles, sandboxes and drafts. Then ask for the pages of the current courses once,
-   so that the first student does not have to wait, and change it for everybody.
+3. **Dashboard:** let it send the start of the course, so that nobody has to wait for long
+   histories ([README.md](README.md)). Production ignores that. Then change the domain, first
+   on a development or staging server, and look at some articles, sandboxes and drafts.
 4. **Impact Visualizer:** change the domain. Word counts may change where production's data
    is older.
 5. **Who Wrote That and XTools** belong to Wikimedia. They can switch when they want to, or
@@ -296,8 +296,9 @@ difference: 99.4 % of the original's spans are the same either way. **Mitigation
 original's.
 
 ### Very long histories
-The first request for one of the largest pages takes minutes. **Mitigation:** ask for them
-beforehand. The result is kept.
+The first request for one of the largest pages takes minutes. **Mitigation:** the Dashboard
+can say when a course began, and then only what was written since then is analysed
+([API.md](API.md) §10). For everybody else, ask for such pages beforehand. The result is kept.
 
 ### Hidden revisions
 If we miss that something was hidden, we may keep showing it. MediaWiki is asked for each

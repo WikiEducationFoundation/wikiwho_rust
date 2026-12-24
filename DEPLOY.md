@@ -95,10 +95,14 @@ sudo bash /home/wikiwho/wikiwho_rust/deployment/redeploy.sh --ref $ref --wipe-st
 
 ## Before the Dashboard uses it
 
-Pages with a few thousand revisions are ready within seconds when somebody asks for them
-for the first time. The largest ones take minutes, and the Dashboard gives up after about
-three. So ask for the pages that matter beforehand, one at a time, with one title per line
-in `titles.txt`:
+Two small changes in the Dashboard are described in [README.md](README.md): the domain, and
+the start of the course. With both of them, there is nothing to prepare, except for articles
+with more than 2000 revisions since then.
+
+Without the start of the course, the whole history of a page is needed. Pages with a few
+thousand revisions are ready within seconds when somebody asks for them for the first time.
+The largest ones take minutes, and the Dashboard gives up after about three. So ask for the
+pages that matter beforehand, one at a time, with one title per line in `titles.txt`:
 
 ```sh
 while read -r title; do
@@ -111,8 +115,6 @@ done < titles.txt
 A line that begins with 408 means that the page needs more than four minutes. The work goes
 on, so just run it again later. The result stays on disk, and after that only new revisions
 are fetched.
-
-Then change the domain in the Dashboard, see [README.md](README.md).
 
 ## Settings
 
