@@ -54,7 +54,9 @@ def main():
         return next((i for i, (a, b) in enumerate(pairs, 1) if a != b), 0)
 
     with open(args.file, encoding="utf-8") as f:
-        page = next(p for p in map(json.loads, f) if p["id"] == args.id)
+        page = next((p for p in map(json.loads, f) if p["id"] == args.id), None)
+    if page is None:
+        sys.exit("there is no page %s" % args.id)
     history, text = [], ""
     for start, end, middle, exempt in page["revisions"]:
         text = text[:start] + middle + text[len(text) - end:]

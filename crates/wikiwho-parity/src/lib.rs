@@ -71,8 +71,9 @@ fn describe(page: &Page, name: impl Fn(u32) -> u64) -> Vec<Value> {
 /// A revision as returned by the MediaWiki API, in either of its formats.
 /// `None` if the text is not public.
 pub fn revision_from_api(r: &Value) -> Result<Option<NewRevision>> {
-    let flag = |name: &str| r.get(name).is_some_and(|v| *v != Value::Bool(false));
-    if flag("texthidden") || flag("textmissing") {
+    let flag = |path: &str| r.pointer(path).is_some_and(|v| *v != Value::Bool(false));
+    let hidden = ["/texthidden", "/textmissing", "/slots/main/texthidden", "/slots/main/textmissing"];
+    if hidden.into_iter().any(flag) {
         return Ok(None);
     }
     let text = ["/*", "/content", "/slots/main/*", "/slots/main/content"]
@@ -85,7 +86,7 @@ pub fn revision_from_api(r: &Value) -> Result<Option<NewRevision>> {
             user_id: r["userid"].as_u64(),
             name: r["user"].as_str().unwrap_or_default().to_owned(),
         },
-        minor_with_comment: flag("minor") && r["comment"].as_str().is_some_and(|c| !c.is_empty()),
+        minor_with_comment: flag("/minor") && r["comment"].as_str().is_some_and(|c| !c.is_empty()),
         text: text.unwrap_or_default().to_owned(),
     }))
 }
@@ -250,5 +251,41 @@ impl Random {
         }
         ensure!(hex(digest) == self.tokens, "different token histories");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn histories_in_all_formats() {
+        let old = json!([
+            {"revid": 1, "timestamp": "2020-01-01T00:00:00Z", "userid": 5, "user": "A", "comment": "", "*": "One"},
+            {"revid": 2, "timestamp": "2020-01-01T00:00:01Z", "userhidden": "", "comment": "", "texthidden": ""},
+            {"revid": 3, "timestamp": "2020-01-01T00:00:02Z", "userid": 0, "user": "::1", "comment": "c",
+             "minor": "", "*": "Two"},
+        ]);
+        let slots = |slot: Value| json!({ "main": slot });
+        let new = [
+            json!({"revid": 1, "timestamp": "2020-01-01T00:00:00Z", "userid": 5, "user": "A", "comment": "",
+                   "minor": false, "slots": slots(json!({"content": "One"}))}),
+            json!({"revid": 2, "timestamp": "2020-01-01T00:00:01Z", "userhidden": true, "comment": "",
+                   "minor": false, "slots": slots(json!({"texthidden": true}))}),
+            json!({"revid": 3, "timestamp": "2020-01-01T00:00:02Z", "userid": 0, "user": "::1", "comment": "c",
+                   "minor": true, "slots": slots(json!({"content": "Two"}))}),
+        ];
+        let lines = new.iter().map(|r| format!("{r}\n")).collect::<String>();
+        for history in
+            [old.to_string(), json!({ "revisions": old }).to_string(), json!(new).to_string(), lines]
+        {
+            let revisions = read_history(&history).unwrap();
+            let summary: Vec<_> = revisions
+                .iter()
+                .map(|r| (r.rev_id, r.timestamp % 60, r.editor.to_string(), r.minor_with_comment, &*r.text))
+                .collect();
+            let expected = [(1, 0, "5".to_owned(), false, "One"), (3, 2, "0|::1".to_owned(), true, "Two")];
+            assert_eq!(summary, expected, "{history}");
+        }
     }
 }

@@ -2,7 +2,7 @@
 """Let the Python reference mark up pages, and MediaWiki render the result.
 
 Usage: reference_highlight.py --wikiwho CHECKOUT --whocolor CHECKOUT --api URL
-                              [--user-agent NAME] OUT.jsonl
+                              [--user-agent NAME] [--parser legacy|parsoid] OUT.jsonl
                               [--history FILE...] [--title TITLE...]
 
 The API is asked for the text of each TITLE, whereas a FILE (see
@@ -28,8 +28,8 @@ from reference_dump import load
 
 
 class Api:
-    def __init__(self, url, user_agent):
-        self.url, self.headers = url, {'User-Agent': user_agent}
+    def __init__(self, url, user_agent, parser='legacy'):
+        self.url, self.headers, self.parser = url, {'User-Agent': user_agent}, parser
 
     def __call__(self, **parameters):
         parameters.update(format='json', formatversion='2')
@@ -57,7 +57,7 @@ class Api:
 
     def render(self, title, text):
         answer = self(action='parse', title=title, text=text, contentmodel='wikitext', prop='text',
-                      parser='legacy', disablelimitreport='1')
+                      parser=self.parser, disablelimitreport='1')
         return answer['parse']['text']
 
 
@@ -88,11 +88,12 @@ def main():
     ap.add_argument('--whocolor', required=True)
     ap.add_argument('--api', required=True)
     ap.add_argument('--user-agent', default='wikiwho-parity-check')
+    ap.add_argument('--parser', choices=['legacy', 'parsoid'], default='legacy')
     ap.add_argument('out')
     ap.add_argument('--history', nargs='*', default=[])
     ap.add_argument('--title', nargs='*', default=[])
     a = ap.parse_args()
-    api = Api(a.api, a.user_agent)
+    api = Api(a.api, a.user_agent, a.parser)
     done = set()
     if os.path.exists(a.out):
         with open(a.out, encoding='utf-8') as f:
