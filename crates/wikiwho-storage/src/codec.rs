@@ -332,7 +332,7 @@ mod tests {
                 rev_id: 1000 + 7 * i as u64,
                 timestamp: 1_700_000_000 + 60 * i as i64,
                 editor: Editor { user_id: Some(i as u64 % 3), name: format!("User {}", i % 3) },
-                minor_with_comment: false,
+                may_delete: false,
                 text: (*text).to_owned(),
             });
         }

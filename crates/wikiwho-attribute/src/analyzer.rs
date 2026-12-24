@@ -44,9 +44,9 @@ pub struct NewRevision {
     /// Seconds since 1970.
     pub timestamp: i64,
     pub editor: Editor,
-    /// The edit is marked as minor and has a summary, which exempts it from the
-    /// mass-deletion check.
-    pub minor_with_comment: bool,
+    /// Do not reject this as a mass deletion. The reference makes this exception
+    /// for minor edits with a summary.
+    pub may_delete: bool,
     pub text: String,
 }
 
@@ -270,7 +270,7 @@ impl Analyzer {
                 i
             }
         };
-        let accepted = if self.is_mass_deletion(&new.text, new.minor_with_comment)
+        let accepted = if (!new.may_delete && self.is_mass_deletion(&new.text))
             || (!self.page.rejected.is_empty()
                 && self.page.rejected.contains(&fingerprint(new.text.as_bytes())))
         {
@@ -295,9 +295,9 @@ impl Analyzer {
         ok
     }
 
-    fn is_mass_deletion(&self, text: &str, exempt: bool) -> bool {
+    fn is_mass_deletion(&self, text: &str) -> bool {
         // A code point takes at most four bytes.
-        if exempt || self.current.length <= PREVIOUS_LENGTH || text.len() >= 4 * CURRENT_LENGTH {
+        if self.current.length <= PREVIOUS_LENGTH || text.len() >= 4 * CURRENT_LENGTH {
             return false;
         }
         let (length, previous) = (text.chars().count(), self.current.length as f64);

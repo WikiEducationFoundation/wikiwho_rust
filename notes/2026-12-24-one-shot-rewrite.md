@@ -71,8 +71,9 @@ All on the same machine with 4 cores, best of three runs, one core each.
 
 **Checked besides parity**
 
-- 368 answers over HTTP against the original's own Python code: no difference
-  (`scripts/reference_answers.py`).
+- 720 answers over HTTP against the original's own Python code: no difference
+  (`scripts/reference_answers.py`). 368 are about articles, the others about the same pages in the
+  User namespace.
 - The Dashboard's real ArticleViewer (WikiEduDashboard `f097cd2`) in Chromium, with nothing
   changed but the domain, and with the imitation of Wikipedia: a sandbox with 381 revisions that
   nobody had asked for before was colored 0.9 s after opening it, an article with 1,077 after 2.0 s.
@@ -105,11 +106,19 @@ would have taken hours from here.
 
 **Found in the Dashboard:** `useAuthorshipHighlighting.js` looks for
 `token-editor-${user.userid}` without the quote after it. So for a student with the id 123, the
-text of the user 1230 is colored, too.
+text of the user 1230 is shown as theirs, too, in a wrong color or in none. This is
+[WikiEduDashboard#7408](https://github.com/WikiEducationFoundation/WikiEduDashboard/issues/7408).
 
 **New decisions queued:** eight, all non-blocking, see `decisions-needed.md` (2026-12-24). The
-most important ones are which version of WikiWho we should agree with, and what to do about sandboxes
-that were emptied.
+most important one that is still open is which version of WikiWho we should agree with.
+
+**Decided by Sage on the same day:** whoever empties a page that is not an article is not taken for a
+vandal any more. The server sets `NewRevision::may_delete` for all revisions of such pages, which the
+algorithm already had for minor edits with a summary. Nothing changes for articles: 4,189 / 4,189
+revisions and 160,554 / 160,554 tokens, before and after. The real `Wikipedia:Sandbox`, which was
+"detected as vandalism" before, is answered now, and in the Dashboard's viewer a new draft of two
+sentences in an emptied sandbox has colors. An extreme sandbox, 300 KB that were deleted and restored
+250 times, takes 3 s and 1 GB of memory, because each token then has 500 entries in `in` and `out`.
 
 **Next session likely starts with:** trying it on Wikimedia Cloud (DEPLOY.md), and comparing a few
 hundred pages with production from there (`scripts/compare_servers.py`).

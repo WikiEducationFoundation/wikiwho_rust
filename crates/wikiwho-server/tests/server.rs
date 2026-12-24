@@ -427,6 +427,56 @@ async fn vandalism_is_not_analysed() {
     assert_eq!(answer["revisions"]["100003"][1], 100_001);
 }
 
+/// Who empties a sandbox wants to write something else.
+#[tokio::test]
+async fn only_articles_are_protected_against_mass_deletions() {
+    let wiki = Wiki::default();
+    let text: String = (1..=60).map(|i| format!("Fox number {i} is small.\n\n")).collect();
+    let texts = [text.as_str(), "", "Fox number 7 is small.\n\nSo is the hen.", text.as_str()];
+    wiki.add(page(1, 0, "Fox", texts));
+    wiki.add(page(3, 2, "User:Ann/sandbox", texts));
+    let setup = Setup::new(wiki).await;
+    let colors = |rev_id: u64| format!("/en/whocolor/v1.0.0-beta/User:Ann/sandbox/{rev_id}/");
+    let origins = |answer: &Value| -> Vec<u64> {
+        answer["tokens"].as_array().unwrap().iter().map(|token| token[2].as_u64().unwrap()).collect()
+    };
+
+    let answer = setup.success(&colors(300_002)).await;
+    assert_eq!((&answer["tokens"], &answer["present_editors"]), (&json!([]), &json!([])));
+    assert_eq!(answer["extended_html"], "<div class=\"mw-parser-output\"><p>\n</p></div>");
+    let data = setup.success("/en/api/v1.0.0-beta/rev_content/rev_id/300002/").await;
+    assert_eq!(data["revisions"][0]["300002"]["tokens"], json!([]));
+
+    // One sentence is back, and the other one is new.
+    let answer = setup.success(&colors(300_003)).await;
+    assert_eq!(origins(&answer), [&[300_001; 6][..], &[300_003; 5]].concat());
+    assert_eq!(answer["tokens"][0][3], json!([300_003]));
+    assert_eq!(answer["tokens"][0][4], json!([300_002]));
+
+    // Whoever restores the rest does not become its author.
+    let answer = setup.success(&colors(300_004)).await;
+    assert_eq!(origins(&answer), [300_001; 6 * 60]);
+    assert_eq!(answer["present_editors"], json!([["Ann", "5", 100.0]]));
+    let revisions: Vec<&String> = answer["revisions"].as_object().unwrap().keys().collect();
+    assert_eq!(revisions, ["300001", "300002", "300003", "300004"]);
+
+    // With a window, too, an article is an article, and nothing else is.
+    let rejected = |answer: &Value| answer["info"].as_str().is_some_and(|info| info.contains("vandalism"));
+    for window in ["", "?window=full", "?window=4"] {
+        let (_, answer) = setup.get(&format!("/en/whocolor/v1.0.0-beta/Fox/100002/{window}")).await;
+        assert!(rejected(&answer), "{window}: {answer}");
+        setup.success(&(colors(300_002) + window)).await;
+    }
+
+    // The rules change when a page is moved. (With the same title we would get the
+    // same answer again, which is kept for a while.)
+    for (namespace, title) in [(118, "Draft:Fox"), (0, "Small fox"), (2, "User:Ann/fox")] {
+        setup.wiki.edit(3, |page| (page.namespace, page.title) = (namespace, title.to_owned()));
+        let (_, answer) = setup.get(&format!("/en/whocolor/v1.0.0-beta/{title}/300002/?window=5")).await;
+        assert_eq!(rejected(&answer), namespace == 0, "{title}: {answer}");
+    }
+}
+
 #[tokio::test]
 async fn hidden_and_deleted_revisions() {
     let wiki = Wiki::default();

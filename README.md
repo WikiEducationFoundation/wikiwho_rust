@@ -94,7 +94,8 @@ to ask for such pages once before anybody else does ([DEPLOY.md](DEPLOY.md)).
 - **Attribution:** no difference to the original in 23,675 random page histories with
   592,286 revisions, nor in the 4,189 revisions of 19 real articles, nor in five pages
   that the server fetched from the real Wikipedia, a user page and a talk page among them.
-- **Answers:** no difference to what the original's own code sends, in 368 requests.
+- **Answers:** no difference to what the original's own code sends, in 720 requests for
+  the 19 articles and for the same pages as sandboxes.
 - **Colors:** This part works differently (see below). In 32 articles, production marked
   398,768 words. We mark 99.97 % of them in the same way, and another 50,682, mostly in
   footnotes, tables and what templates show. In 31 pages of Wikimedia Commons, many of
@@ -125,8 +126,8 @@ Not tried yet:
   MediaWiki has at hand anyway, and look for the words of the wikitext in there. This
   takes milliseconds, and never breaks the page. See [PLAN.md](PLAN.md) §4.6.
 - Pages in all namespaces work. Of those that are not articles, the 500 latest revisions
-  are analysed, unless the client wants more. They are not stored on disk
-  ([API.md](API.md) §9).
+  are analysed, unless the client wants more. They are not stored on disk, and whoever
+  empties one of them is not taken for a vandal ([API.md](API.md) §9).
 - Like the original, we forget a page when it is deleted or when one of its revisions is
   hidden. Unlike the original, we also learn about what happened while the server was
   off.

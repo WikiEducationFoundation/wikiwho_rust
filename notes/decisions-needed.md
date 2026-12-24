@@ -156,6 +156,11 @@ happened with the first two sandboxes that I tried, `Wikipedia:Sandbox` and `Dra
 **Recommendation:** **B**. It is a small change, but the rules for vandalism are your decision, so
 **A** is what is there now.
 
+> **Resolved 2026-12-24:** chose **B** ("sure change that rule"). Articles keep the rule. One thing
+> above was not exact: a sentence that is restored as it was keeps its author, but one that is changed
+> while it is restored is new. In the 19 real histories of the reference's tests, treated as if they
+> were sandboxes, that makes a difference for 25 of 98,512 tokens, and all of them keep their editor.
+
 ---
 
 ## 2026-12-24 — Redirects [non-blocking]

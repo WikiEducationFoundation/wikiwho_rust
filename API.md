@@ -319,9 +319,9 @@ never look at them ourselves.
 #### Window of analysis
 
 By default, only the **500** latest revisions are analysed. Most sandboxes and drafts
-have fewer. Then the result is complete, and the same as it would be for an article. If
-there are more, we do not know who wrote what was there at the beginning. Such tokens
-seem to come from the first revision of the window, but have an empty editor:
+have fewer. Then the result is complete. If there are more, we do not know who wrote what
+was there at the beginning. Such tokens seem to come from the first revision of the
+window, but have an empty editor:
 
 ```json
 {"str": "photosynthesis", "o_rev_id": 123456000, "editor": ""}
@@ -339,6 +339,13 @@ too:
 - `window=N` — analyse the last *N* revisions, up to 2000
 - `window=full` — analyse the entire history. Not possible for pages with more than
   10,000 revisions, unless they are articles and `window` is left out
+
+#### Emptied pages
+
+Somebody who deletes most of an article is taken for a vandal, and the revision is
+ignored (ALGORITHM.md §2). For all other pages we do not do that, because it usually means
+that something new begins there. So `tokens` can be empty. A sentence that is restored
+later as it was keeps its author.
 
 #### Additional fields
 
@@ -472,10 +479,12 @@ them. Here, they return 404.)
 ## Validation
 
 - `scripts/reference_answers.py` compares the answers of a running server with what the
-  original's own Python code would send. It was run with 368 requests for the 19 articles
-  of the reference's tests: rev_content with and without all properties, and WhoColor,
-  for the latest and for older revisions, including rejected ones. **There was no
-  difference**, except for the HTML, which has its own checks (PLAN.md §4.6).
+  original's own Python code would send. It was run with 720 requests for the 19 articles
+  of the reference's tests, and for the same pages in the User namespace: rev_content with
+  and without all properties, and WhoColor, for the latest and for older revisions,
+  including rejected ones. **There was no difference**, except for the HTML, which has its
+  own checks (PLAN.md §4.6). For the User pages, the original was told to accept mass
+  deletions as well (§9).
 - `scripts/compare_servers.py` asks two servers for the same pages, and compares the
   answers and the time they take. This is for production and this server, before and
   during the migration. They will not agree completely: production has analysed most

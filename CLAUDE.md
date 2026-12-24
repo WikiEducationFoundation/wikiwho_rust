@@ -37,7 +37,7 @@ The plan documents several option-without-pick situations. These are now closed;
 | Decision | Pick | Where it's stamped |
 |---|---|---|
 | Implementation language | Rust (Go as bail-out, never Python) | PLAN.md §3 |
-| Which algorithm | Exactly what the reference does at commit `9f640ce` (September 2026). Changed 2026-12-24: it was a port of Python's `difflib.Differ`, which the reference itself gave up in June 2026 | ALGORITHM.md §1 + notes/decisions-needed.md (2026-12-24) |
+| Which algorithm | Exactly what the reference does at commit `9f640ce` (September 2026). Changed 2026-12-24: it was a port of Python's `difflib.Differ`, which the reference itself gave up in June 2026. One exception, by Sage's decision: in pages that are not articles, mass deletions are not vandalism | ALGORITHM.md §1 and §2 + notes/decisions-needed.md (2026-12-24) |
 | WhoColor HTML source | MW Action API `action=parse&oldid={rev_id}&prop=text` (Option A revised 2026-05-24). Original Parsoid choice walked back after the first WMCloud deploy surfaced a 97% span-coverage gap. Changed 2026-12-24: the tokens are found in this HTML, instead of having MediaWiki render wikitext with spans, which took 11 to 12 seconds for long articles. | PLAN.md §4.6 + notes/decisions-needed.md (2026-05-24 and 2026-12-24 entries) |
 | Hash-table persistence | The lists of all paragraphs and sentences are stored, and the tables are made from them. Changed 2026-12-24: it was "Strategy B", tables on disk | STORAGE.md §3 |
 

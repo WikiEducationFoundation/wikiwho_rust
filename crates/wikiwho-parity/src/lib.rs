@@ -86,7 +86,7 @@ pub fn revision_from_api(r: &Value) -> Result<Option<NewRevision>> {
             user_id: r["userid"].as_u64(),
             name: r["user"].as_str().unwrap_or_default().to_owned(),
         },
-        minor_with_comment: flag("/minor") && r["comment"].as_str().is_some_and(|c| !c.is_empty()),
+        may_delete: flag("/minor") && r["comment"].as_str().is_some_and(|c| !c.is_empty()),
         text: text.unwrap_or_default().to_owned(),
     }))
 }
@@ -212,7 +212,7 @@ impl Random {
                 rev_id: i as u64 + 1,
                 timestamp: 0,
                 editor: Editor::default(),
-                minor_with_comment: r[3] == 1,
+                may_delete: r[3] == 1,
                 text: text.iter().collect(),
             });
         }
@@ -282,7 +282,7 @@ mod tests {
             let revisions = read_history(&history).unwrap();
             let summary: Vec<_> = revisions
                 .iter()
-                .map(|r| (r.rev_id, r.timestamp % 60, r.editor.to_string(), r.minor_with_comment, &*r.text))
+                .map(|r| (r.rev_id, r.timestamp % 60, r.editor.to_string(), r.may_delete, &*r.text))
                 .collect();
             let expected = [(1, 0, "5".to_owned(), false, "One"), (3, 2, "0|::1".to_owned(), true, "Two")];
             assert_eq!(summary, expected, "{history}");

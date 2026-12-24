@@ -115,6 +115,14 @@ struct Key {
     wiki: String,
     page_id: u64,
     scope: Scope,
+    /// Other pages follow other rules, and a page can become an article.
+    is_article: bool,
+}
+
+impl Key {
+    fn new(wiki: &Wiki, page: &PageInfo, scope: Scope) -> Self {
+        Self { wiki: wiki.code.clone(), page_id: page.id, scope, is_article: page.namespace == 0 }
+    }
 }
 
 pub struct Analysis {
@@ -187,9 +195,8 @@ impl Pages {
     }
 
     /// Is there an analysis in memory that includes this revision?
-    pub fn has(&self, wiki: &Wiki, page_id: u64, scope: Scope, rev_id: u64) -> bool {
-        let key = Key { wiki: wiki.code.clone(), page_id, scope };
-        self.memory.get(&key).is_some_and(|analysis| analysis.covers(rev_id))
+    pub fn has(&self, wiki: &Wiki, page: &PageInfo, scope: Scope, rev_id: u64) -> bool {
+        self.memory.get(&Key::new(wiki, page, scope)).is_some_and(|analysis| analysis.covers(rev_id))
     }
 
     /// The analysis of a page that includes the revision `wanted`.
@@ -200,7 +207,7 @@ impl Pages {
         scope: Scope,
         wanted: u64,
     ) -> Outcome {
-        let key = Key { wiki: wiki.code.clone(), page_id: found.info.id, scope };
+        let key = Key::new(wiki, &found.info, scope);
         if let Some(known) = self.memory.get(&key).filter(|known| known.covers(wanted)) {
             return Ok(known);
         }
@@ -329,7 +336,8 @@ impl Pages {
         let plan = Plan::new(&wiki.client, &key, found, known).await?;
         let since = plan.known.as_ref().map_or(since, |known| since.min(known.since));
         let mut batches = pin!(supply(wiki, key.page_id, plan.listed, plan.rest));
-        let mut work = spawn_blocking(move || Work::new(plan.known.as_deref(), plan.complete)).await?;
+        let mut work =
+            spawn_blocking(move || Work::new(plan.known.as_deref(), plan.complete, key.is_article)).await?;
         let mut failure = None;
         while let Some(batch) = batches.next().await {
             match batch {
@@ -496,17 +504,18 @@ struct Work {
     texts: VecDeque<(u64, Option<String>)>,
     latest: u64,
     complete: bool,
+    is_article: bool,
     /// Number of revisions, including those we could not see.
     added: usize,
 }
 
 impl Work {
-    fn new(known: Option<&Analysis>, complete: bool) -> Self {
+    fn new(known: Option<&Analysis>, complete: bool, is_article: bool) -> Self {
         let (analyzer, latest) = match known {
             Some(known) => (Analyzer::resume(known.page.clone()), known.latest),
             None => (Analyzer::new(), 0),
         };
-        Self { analyzer, texts: VecDeque::new(), latest, complete, added: 0 }
+        Self { analyzer, texts: VecDeque::new(), latest, complete, is_article, added: 0 }
     }
 
     fn add(mut self, batch: Vec<supply::Revision>) -> Self {
@@ -524,7 +533,9 @@ impl Work {
                     // This is the work of everybody who came before.
                     editor = Editor::default();
                 }
-                self.analyzer.push(NewRevision { rev_id, timestamp, editor, minor_with_comment, text });
+                // Whoever empties a sandbox is no vandal.
+                let may_delete = minor_with_comment || !self.is_article;
+                self.analyzer.push(NewRevision { rev_id, timestamp, editor, may_delete, text });
             }
             self.texts.push_back((info.id, text));
             if self.texts.len() > supply::KEPT {

@@ -283,7 +283,7 @@ impl App {
         };
         let latest = &found.recent.revisions[..size.min(found.recent.revisions.len())];
         let is_recent = rev_id == found.info.latest || latest.iter().any(|revision| revision.id == rev_id);
-        if is_recent || self.pages.has(wiki, found.info.id, Scope::Latest(size), rev_id) {
+        if is_recent || self.pages.has(wiki, &found.info, Scope::Latest(size), rev_id) {
             Scope::Latest(size)
         } else {
             Scope::Until(size, rev_id)

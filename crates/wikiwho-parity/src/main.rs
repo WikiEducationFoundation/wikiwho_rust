@@ -265,7 +265,7 @@ fn ids(resume: Resume) -> Result<()> {
                 rev_id: i as u64 + 1,
                 timestamp: 0,
                 editor: Editor::default(),
-                minor_with_comment: exempt == 1,
+                may_delete: exempt == 1,
                 text,
             });
             result.push(if accepted { json!(analyzer.tokens().collect::<Vec<_>>()) } else { Value::Null });
@@ -285,8 +285,8 @@ fn wiki(address: &str, delay: u64, histories: &[&str]) -> Result<()> {
             id: revision.rev_id,
             timestamp: revision.timestamp,
             user: revision.editor.user_id.map(|id| (id, revision.editor.name.clone())),
-            comment: String::from(if revision.minor_with_comment { "comment" } else { "" }),
-            minor: revision.minor_with_comment,
+            comment: String::from(if revision.may_delete { "comment" } else { "" }),
+            minor: revision.may_delete,
             text: Some(revision.text.clone()),
         };
         let mut page = fake::Page {

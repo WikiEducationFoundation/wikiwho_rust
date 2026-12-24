@@ -53,7 +53,9 @@ Revisions are analysed one after the other, oldest first (`analyse_article`).
    - Its exact text was rejected before.
    - It is a mass deletion: the previous accepted revision had more than 1000
      characters, this one has fewer than 1000, and at least 40 % are gone. Minor
-     edits that have a summary are exempt.
+     edits that have a summary are exempt. **We do this only for articles.** Who
+     empties a sandbox or a draft usually wants to write something else there, and
+     the original does not have such pages.
    - It is a copy-and-paste orgy: the tokens that are left for word matching (§5)
      repeat more than 20 times on average. The tokens
      `< > tr td [ ] " * { } | -` do not count.
