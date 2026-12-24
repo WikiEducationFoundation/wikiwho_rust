@@ -51,10 +51,14 @@ pub fn visible(html: &str) -> Vec<Word> {
         if let Some(comment) = rest.strip_prefix("<!--") {
             rest = &comment[comment.find("-->").map_or(comment.len(), |n| n + 3)..];
         } else if rest.starts_with('<') {
-            let mut quoted = false;
+            let mut quote = None;
             let end = rest.bytes().position(|b| {
-                quoted ^= b == b'"';
-                b == b'>' && !quoted
+                match quote {
+                    None if matches!(b, b'"' | b'\'') => quote = Some(b),
+                    Some(q) if q == b => quote = None,
+                    _ => {}
+                }
+                b == b'>' && quote.is_none()
             });
             let (tag, after) = rest.split_at(end.map_or(rest.len(), |n| n + 1));
             rest = after;

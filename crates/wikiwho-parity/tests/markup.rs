@@ -2,8 +2,9 @@
 //!
 //! `markup.jsonl.zst` was made with `scripts/reference_highlight.py`: articles
 //! of the English Wikipedia as of 2026 (from the tests of
-//! <https://github.com/wikimedia/WikiWho>), rendered by MediaWiki. Their text
-//! is available under CC BY-SA 4.0; the authors are in the page histories.
+//! <https://github.com/wikimedia/WikiWho>), rendered by MediaWiki, two of them
+//! by its newer parser as well. Their text is available under CC BY-SA 4.0; the
+//! authors are in the page histories.
 
 use wikiwho_parity::markup::{Page, matching, visible};
 
@@ -27,8 +28,8 @@ fn words_get_the_same_tokens_as_in_the_reference() {
         }
     }
     println!("{same} words are the same, {different} differ, {more} more have a token");
-    assert!(same >= 9_000);
-    assert!(different <= 2);
+    assert!(same >= 14_000);
+    assert!(different <= 3);
 }
 
 /// Undo the highlighting. Fails if elements and our spans overlap.
