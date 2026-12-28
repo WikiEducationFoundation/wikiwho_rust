@@ -88,8 +88,8 @@ and the clone has nothing but `main`. So log in, and get and run the new script 
 
 ```sh
 ref=main  # or another branch
-sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust fetch origin $ref
-sudo -u wikiwho git -C /home/wikiwho/wikiwho_rust checkout --detach FETCH_HEAD
+sudo runuser -u wikiwho -- git -C /home/wikiwho/wikiwho_rust fetch origin $ref
+sudo runuser -u wikiwho -- git -C /home/wikiwho/wikiwho_rust checkout --detach FETCH_HEAD
 sudo bash /home/wikiwho/wikiwho_rust/deployment/redeploy.sh --ref $ref --wipe-storage
 ```
 

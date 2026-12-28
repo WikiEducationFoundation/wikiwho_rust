@@ -86,6 +86,9 @@ would see, too, if production analysed its pages again. June and September have 
 
 **Recommendation:** **A**, and this is what is implemented.
 
+> **Resolved 2026-12-28:** chose **A** (Sage), knowing that about 8 % of the words get another
+> editor than production shows.
+
 ---
 
 ## 2026-12-24 — A new file format [non-blocking, done]
@@ -102,6 +105,8 @@ large as production's pickles (708 against 551 bytes per revision).
 **Recommendation:** **A**, implemented. It also replaces "Strategy B" for `paragraphs_ht` and
 `sentences_ht`: they are complete after a restart, but made from the lists. Files of the spike are
 not read any more, so the test server's storage has to be deleted once.
+
+> **Resolved 2026-12-28:** chose **A** (Sage). The test server's old storage is wiped with the first deployment.
 
 ---
 
@@ -122,6 +127,8 @@ a known page take no noticeable time.
 crate `wikiwho-ingest` and its service were removed; they are in the history of this repository.
 Wikimedia now limits the number of requests, but "for now" not those from Wikimedia Cloud (DEPLOY.md).
 If that changes, this has to be thought over again.
+
+> **Resolved 2026-12-28:** chose **A** (Sage).
 
 ---
 
@@ -156,6 +163,8 @@ whether MediaWiki uses its old parser or the new one (Parsoid).
 **Recommendation:** **A**. The Dashboard only needs spans with the right classes, and it gets more of
 them. `tokens`, `present_editors` and all other fields are identical in any case.
 
+> **Resolved 2026-12-28:** chose **A** (Sage).
+
 ---
 
 ## 2026-12-24 — Pages that are not articles [non-blocking]
@@ -172,6 +181,9 @@ API.md §9 already said how this should work. Where it left something open, I ch
 - **Nothing is written to disk,** as API.md said. Would you rather keep sandboxes and drafts on disk?
   It would save about half a second for each page that was not asked for recently. The files are small,
   but they would contain the drafts of users until somebody deletes them. I would leave it.
+
+> **Resolved 2026-12-28:** as implemented (Sage): text from before the window has no editor, and nothing
+> is written to disk.
 
 ---
 
@@ -209,6 +221,8 @@ with one line of text. We answer for the page that it leads to, and say so in `a
 still works. If somebody needs the original's behavior, remove `redirects` in `look_up` and `render`
 (`crates/wikiwho-mwclient/src/lib.rs`).
 
+> **Resolved 2026-12-28:** keep following them (Sage).
+
 ---
 
 ## 2026-12-24 — Rate limit without exceptions [non-blocking]
@@ -219,6 +233,8 @@ second for each client address, for everybody.
 **Recommendation:** keep it simple until somebody complains. XTools' exception never worked in the
 original. For WhoWroteThat, the requests come from its users' browsers, so each has an address of
 their own.
+
+> **Resolved 2026-12-28:** no exceptions (Sage).
 
 ---
 
@@ -722,6 +738,8 @@ It can be done independently and in parallel.
 **Recommendation:** **A.** Five minutes of sampling tells us whether B
 is worth doing at all.
 
+> **Resolved 2026-12-28:** **C**, deferred (Sage). It only concerns the present production server.
+
 ---
 
 ## 2026-05-23 — quantify per-pickle-attribute byte breakdown [non-blocking]
@@ -847,3 +865,5 @@ This will compound when we add the real algorithm: ANY article with old non-ASCI
 
 **Recommendation:** **C.** Sage doesn't need to weigh in for the next sessions — the algorithm work proceeds either way. When the algorithm is ~90%+ on single-rev parity, revisit and decide whether B is worth building.
 
+> **Resolved 2026-12-28:** closed (Sage). We compare with the Python code on whole histories, not with
+> what production accumulated, see "2026-12-24 — Which version of WikiWho to match".
