@@ -177,7 +177,9 @@ the file of each page that is mentioned. The next request analyses the page agai
 without the hidden revision. This is what the original does, too.
 
 For each stream there is a small JSON file with the place where we are, so that nothing
-is missed when the server is restarted. Wikimedia keeps events for about a week. If the
+is missed when the server is restarted. Until there is a first event, that is just the time
+when we began to listen: Wikimedia ends connections after a minute of silence, and hidden
+revisions are often rarer than that. Wikimedia keeps events for about a week. If the
 server was off for longer (six days, to be on the safe side), it could have missed
 something. Then it ignores all files that are older than the time from which on it has
 heard everything, and pages are analysed again as they are asked for.

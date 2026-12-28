@@ -1,12 +1,13 @@
 //! The whole server, asked over HTTP, with an imitation of Wikipedia.
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -642,7 +643,10 @@ struct Connection {
     stream: String,
     /// Where the client wants to go on.
     place: Option<String>,
-    sender: UnboundedSender<String>,
+    /// Or from which time on.
+    since: Option<String>,
+    /// Until we hang up.
+    sender: Option<UnboundedSender<String>>,
 }
 
 const VISIBILITY: &str = "mediawiki.revision-visibility-change";
@@ -661,13 +665,15 @@ impl Streams {
     async fn connect(
         State(this): State<Arc<Self>>,
         Path(stream): Path<String>,
+        Query(mut query): Query<HashMap<String, String>>,
         headers: HeaderMap,
     ) -> Response {
+        let since = query.remove("since");
         let place = headers.get("last-event-id").map(|id| id.to_str().unwrap().to_owned());
         let status =
             if place.as_deref() == Some("long ago") { StatusCode::BAD_REQUEST } else { StatusCode::OK };
         let (sender, receiver) = unbounded_channel();
-        this.connections.lock().unwrap().push(Connection { stream, place, sender });
+        this.connections.lock().unwrap().push(Connection { stream, place, since, sender: Some(sender) });
         let body = stream::unfold(receiver, async |mut receiver| {
             Some((Ok::<String, Infallible>(receiver.recv().await?), receiver))
         });
@@ -689,7 +695,19 @@ impl Streams {
     fn send(&self, stream: &str, id: &str, event: &Value) {
         let connections = self.connections.lock().unwrap();
         let connection = connections.iter().rfind(|c| c.stream == stream).unwrap();
-        connection.sender.send(format!("event: message\nid: {id}\ndata: {event}\n\n")).unwrap();
+        let sender = connection.sender.as_ref().unwrap();
+        sender.send(format!("event: message\nid: {id}\ndata: {event}\n\n")).unwrap();
+    }
+
+    /// End all connections, as Wikimedia does after a minute without events.
+    fn hang_up(&self) {
+        self.connections.lock().unwrap().iter_mut().for_each(|c| c.sender = None);
+    }
+
+    /// The times from which on clients wanted to hear about events.
+    fn since(&self, stream: &str) -> Vec<Option<String>> {
+        let connections = self.connections.lock().unwrap();
+        connections.iter().filter(|c| c.stream == stream).map(|c| c.since.clone()).collect()
     }
 }
 
@@ -875,6 +893,49 @@ async fn nothing_is_missed_after_a_break() {
         assert_eq!(setup.requests().1, 1);
         setup.app.finish().await;
     }
+}
+
+#[tokio::test]
+async fn silence_is_no_reason_to_forget() {
+    let wiki = Wiki::default();
+    wiki.add(page(1, 0, "Red fox", FOX));
+    let (streams, url) = Streams::serve().await;
+    let mut setup = Setup::with(wiki, |config| config.events_url = url).await;
+    let path = "/en/api/v1.0.0-beta/rev_content/Red_fox/";
+    let file = setup.config.storage.join("en/0/1.wwp");
+    for stream in [VISIBILITY, DELETE] {
+        assert_eq!(streams.places(stream, 1).await, [None]);
+    }
+    setup.success(path).await;
+    setup.app.finish().await;
+    assert_eq!(setup.requests().1, 1);
+
+    // There has not been a single event yet, so there is no place to go on from.
+    // But we know since when we have been listening.
+    for n in [2, 3] {
+        if n == 2 {
+            streams.hang_up();
+        } else {
+            setup.restart().await;
+        }
+        for stream in [VISIBILITY, DELETE] {
+            assert_eq!(streams.places(stream, n).await, vec![None; n]);
+            let since = streams.since(stream);
+            assert!(since[0].as_deref().and_then(time::parse).is_some(), "{since:?}");
+            assert_eq!(since, vec![since[0].clone(); n], "always from the same time on");
+        }
+        // They have connected, but maybe not looked at the answer.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        setup.success(path).await;
+        assert_eq!(setup.requests().1, 0, "we still have the page");
+    }
+
+    // What happens after the silence matters, and gives us a place.
+    streams.send(VISIBILITY, "1", &hidden("en.wikipedia.org", 1, "text"));
+    eventually(|| (!file.exists()).then_some(())).await;
+    streams.hang_up();
+    assert_eq!(streams.places(VISIBILITY, 4).await, [None, None, None, Some("1".to_owned())]);
+    assert_eq!(streams.since(VISIBILITY)[3], None);
 }
 
 #[tokio::test]

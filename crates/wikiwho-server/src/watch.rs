@@ -14,6 +14,7 @@ use reqwest::header::{ACCEPT, ACCEPT_ENCODING};
 use serde::{Deserialize, Serialize};
 use tokio::time::sleep;
 use tracing::{debug, info, warn};
+use wikiwho_mwclient::time::format;
 
 use crate::App;
 use crate::question::is_wiki;
@@ -23,8 +24,11 @@ use crate::question::is_wiki;
 const KEPT: Duration = Duration::from_secs(6 * 86_400);
 /// Write down our place in a stream so often.
 const SAVE: Duration = Duration::from_secs(10);
-/// Wikimedia ends connections after 15 minutes. If nobody does, we do.
+/// Wikimedia ends connections after 15 minutes, or if nothing happened for one
+/// minute, which is common. If nobody does, we do.
 const LONGEST: Duration = Duration::from_secs(3600);
+/// Only if they end before this, something is wrong.
+const SHORTEST: Duration = Duration::from_secs(30);
 /// Wait so long before connecting again, longer each time if there are problems.
 const PAUSE: (Duration, Duration) = (Duration::from_secs(1), Duration::from_secs(600));
 
@@ -42,7 +46,7 @@ async fn follow(app: &App, stream: &str) {
     loop {
         let start = Instant::now();
         let result = listen(app, stream).await;
-        if start.elapsed() > Duration::from_secs(60) {
+        if start.elapsed() > SHORTEST {
             // That is normal.
             debug!("{stream}: {result:?}");
             pause = PAUSE.0;
@@ -59,20 +63,30 @@ async fn follow(app: &App, stream: &str) {
 /// Go on where we were in a stream, until the connection ends.
 async fn listen(app: &App, stream: &str) -> Result<()> {
     let path = app.config.storage.join(format!("{stream}.json"));
-    let place = Place::load(&path).filter(|place| time(place.seen) + KEPT > SystemTime::now());
+    let known = Place::load(&path).filter(|place| time(place.seen) + KEPT > SystemTime::now());
+    let is_new = known.is_none();
+    let place = known.unwrap_or_else(Place::now);
     let mut request = app.http.get(format!("{}{stream}", app.config.events_url));
     request = request.header(ACCEPT, "text/event-stream").header(ACCEPT_ENCODING, "identity");
-    if let Some(place) = &place {
-        request = request.header("last-event-id", &place.id);
-    }
+    request = if place.id.is_empty() {
+        // Not in milliseconds: they accept that, but begin a week or two ago.
+        request.query(&[("since", format((place.seen / 1000) as i64))])
+    } else {
+        request.header("last-event-id", &place.id)
+    };
     let mut response = request.timeout(LONGEST).send().await?;
-    if place.is_some() && response.status() == StatusCode::BAD_REQUEST {
+    if !place.id.is_empty() && response.status() == StatusCode::BAD_REQUEST {
         // They do not know this place any more. Next time, do not mention it.
         std::fs::remove_file(&path)?;
     }
     response.error_for_status_ref()?;
 
-    let since = place.map_or_else(now, |place| place.since);
+    if is_new {
+        // Some streams are silent for so long that the connection ends before
+        // there is an event. We must not begin anew each time.
+        place.save(&path)?;
+    }
+    let since = place.since;
     app.distrust(time(since));
     info!("following {stream}");
     let mut events = Events::default();
@@ -111,11 +125,15 @@ struct Place {
     since: u64,
     /// and until then.
     seen: u64,
-    /// Of the last event.
+    /// Of the last event. Empty if there was none yet.
     id: String,
 }
 
 impl Place {
+    fn now() -> Self {
+        Self { since: now(), seen: now(), id: String::new() }
+    }
+
     fn load(path: &Path) -> Option<Self> {
         serde_json::from_slice(&std::fs::read(path).ok()?).ok()
     }
