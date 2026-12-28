@@ -116,6 +116,54 @@ Outcome possibilities:
   evidence (spam_ids byte-identical, ht sizes within 0.3%, token
   allocations differ by 3-4%) that scoped this gap.
 
+## 2026-06-05 evidence: Differ mis-credits reformatting edits
+
+While reviewing **PR #2 on wikimedia/WikiWho** (QZGao, branch
+`optimization`) — which replaces `difflib.Differ` with bare
+`SequenceMatcher.get_opcodes()` plus moved-run / wikitext-aware
+heuristics — we got the first real data on the "is Differ even the
+right matcher?" question above. Method: replay full histories through
+base (Differ) vs PR lib copies using `scripts/python_replay.py` and
+diff the per-token `o_rev_id`. (Same harness this note's parity work
+uses; PR head files fetched from the fork.)
+
+Findings on Photosynthesis (en/24544), simple/27263 Wikipedia, and
+Jesse Owens (en/46827):
+
+- Structural state (spam_ids, paragraphs_ht, sentences_ht) is
+  byte-for-byte identical base-vs-PR. Divergence is **purely
+  per-token attribution** — 5–19% of `o_rev_id`s change (14.5% of
+  prose tokens on Photosynthesis).
+- 90–98% of that divergence is on **duplicated tokens, markup
+  delimiters, and template/citation internals** — the ambiguous cases
+  where Ratcliff/Obershelp's tie-break was never well-defined anyway.
+- On the genuine-prose slice, an **introduced-vs-inherited** test (is
+  the credited rev's text present but its *parent's* not?) decides
+  ~20–30% of prose divergences. Of those decisive cases the PR credits
+  the true author **~94–100%** (49/50, 4/4, 48/51); **Differ is the one
+  inheriting** — i.e. Differ systematically blames *maintenance edits*
+  (whitespace fixes, Reflinks reference-filling, "tweaks") that
+  reshaped text without authoring it. Verified by hand on "Charles
+  Riley" (origin 2002, Differ blamed a 2005 "tweaks" edit), "Adi
+  Dassler" (origin 2008, Differ blamed a 2013 Reflinks edit), and
+  simplewiki "growing" (origin 2015, Differ blamed a 2022 whitespace
+  fix).
+
+**Implication for this note's open question:** on moved/reformatted
+text, Differ is *not* the most faithful matcher — it loses authorship
+to the reformatter. Our `differ.rs` port is byte-faithful to Differ,
+so **the Rust port inherits this bug**. This is the kind of "the
+Python reference is also wrong" signal the trigger list below
+anticipated. The PR's `SequenceMatcher` + moved-run-recovery approach
+is a candidate third matcher worth studying if/when we revisit — though
+it isn't flawless (it can over-reach to too-early revs via duplicate
+matching, losing a few decisive cases per article). Not actioned yet:
+parity-with-Python is still the current target, and changing the
+matcher would break the 100%-vs-Python ratchet. Logged here as
+evidence, not a decision. Full write-up + reproduction steps in the
+`wikiwho_api` project memory (`differ-reformatting-attribution-bug`,
+`parity-experiment-harness`).
+
 ## Trigger for a revisit
 
 - Some consumer (Dashboard, XTools, etc.) reports that attributions
