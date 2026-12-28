@@ -81,6 +81,11 @@ This logs in to the machine (`VPS_HOST`, by default
 local user name) and runs `sudo wikiwho-redeploy` there, which pulls, builds, installs,
 restarts and checks `/healthz`.
 
+For about ten seconds, there is no answer (502), because the server completes what it has
+begun before it stops. The Dashboard then shows articles without colors.
+
+If `redeploy.sh` itself has changed, run it twice: the first time, it is still the old one.
+
 **From the version of May 2026:** add `--wipe-storage` the first time, to get rid of the
 old files. Nobody reads them any more. The ingest daemon is removed automatically. On that
 machine, `wikiwho-redeploy` still is the old script when you run it for the first time,
@@ -136,6 +141,10 @@ kept.
 | `WIKIWHO_EVENTS_URL` | `https://stream.wikimedia.org/v2/stream/` | Where Wikimedia announces what was hidden. Empty: do not listen |
 | `RUST_LOG` | `info` | `warn` if one line per request is too much |
 
+How much room the pages may take, 10 GB, and how long they stay without new revisions, 180
+days, is in [`deployment/wikiwho-rs-prune.service`](deployment/wikiwho-rs-prune.service)
+(`MAX_MB`, `MAX_DAYS`). On a larger disk, use `sudo systemctl edit wikiwho-rs-prune`.
+
 ## How much Wikipedia allows
 
 In 2026, Wikimedia introduced
@@ -159,6 +168,7 @@ everybody has to wait for up to a minute, which the log shows as "too many reque
 |---|---|
 | nginx answers 502 | The server does not run: `sudo journalctl -u wikiwho-rs-server -n 50` |
 | "too many requests, have to wait" in the log | See [above](#how-much-wikipedia-allows). Check that `WIKIWHO_USER_AGENT` says how to reach you |
-| The disk is full | Delete files that were not changed for a long time ([STORAGE.md](STORAGE.md) §1), or all of them. They are only there to save time |
+| The disk is full | The pages should never need more than 10 GB. See whether `systemctl list-timers wikiwho-rs-prune.timer` and `sudo journalctl -u wikiwho-rs-prune` look right, or whether something else is large. Any or all pages can be deleted, they are only there to save time |
+| The server was restarted because of its memory | `sudo journalctl -u wikiwho-rs-server \| grep -i oom`. It may use 6 GB (`MemoryMax` in the service file). The lines before that tell which pages were asked for |
 | A page looks wrong | Delete its file, `<storage>/<wiki>/<page id / 1000>/<page id>.wwp`, and restart the server. If it still looks wrong, it is a bug: capture its history and compare with the original ([ALGORITHM.md](ALGORITHM.md) §9) |
 | Warnings about a stream of events | We do not hear about hidden revisions. The server tries again by itself. If that takes longer than six days, it will analyse all pages again as they are asked for |

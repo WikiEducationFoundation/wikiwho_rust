@@ -109,8 +109,12 @@ fi
 
 # Pick up any changes to the systemd unit or nginx that shipped in the new code.
 install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-server.service" /etc/systemd/system/wikiwho-rs-server.service
+install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-prune.service" /etc/systemd/system/wikiwho-rs-prune.service
+install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-prune.timer" /etc/systemd/system/wikiwho-rs-prune.timer
+install -m 0755 "${REPO_DIR}/deployment/prune-storage.sh" /usr/local/bin/wikiwho-prune
 install -b -m 0644 "${REPO_DIR}/deployment/nginx-site.conf" /etc/nginx/sites-available/wikiwho-rs
 systemctl daemon-reload
+systemctl enable --now wikiwho-rs-prune.timer
 nginx -t && systemctl reload nginx
 
 # --- Restart (optionally wipe storage first) ---

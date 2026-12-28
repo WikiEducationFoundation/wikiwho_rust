@@ -20,6 +20,18 @@ Format:
 
 ---
 
+## 2026-12-28 — Which consumers use the new server, and how much it keeps [resolved]
+
+**Context:** the server was deployed as a test, and pages were kept forever. Anybody can ask it for
+any page, so the disk of 20 GB could fill up.
+
+> **Resolved 2026-12-28** (Sage): the Dashboard is going to use `wikiwho-rs.wmcloud.org`, while Who
+> Wrote That and other tools stay with the original service. Pages without new revisions for 180 days
+> are deleted every hour, and so are the oldest ones if all need more than 10 GB. The server may use
+> 6 GB of memory. The limits are in `deployment/`.
+
+---
+
 ## 2026-12-24 — Only the revisions since a course began [non-blocking]
 
 **Context:** Sage's idea: the Dashboard only needs the revisions since the first one of a course, so a

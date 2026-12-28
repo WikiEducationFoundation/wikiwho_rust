@@ -1,0 +1,21 @@
+[Unit]
+Description=Delete analysed pages that nobody edits any more, or that need too much room
+Documentation=file:///home/wikiwho/wikiwho_rust/STORAGE.md
+
+[Service]
+Type=oneshot
+User=wikiwho
+Group=wikiwho
+ExecStart=/usr/local/bin/wikiwho-prune
+
+Environment=STORAGE_DIR=/var/lib/wikiwho-rs/storage
+# Half of the VPS root disk. The system, the build and the logs need about 5 GB.
+Environment=MAX_MB=10000
+Environment=MAX_DAYS=180
+
+Nice=10
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/wikiwho-rs

@@ -12,6 +12,10 @@ WorkingDirectory=/home/wikiwho/wikiwho_rust
 ExecStart=/usr/local/bin/wikiwho-server
 Restart=on-failure
 RestartSec=5s
+# The machine has 8 GB. Caches need up to 512 MB, and a normal analysis very little, but
+# a few extreme pages at once could need a lot. Then only the server is restarted, and
+# the rest of the machine does not suffer.
+MemoryMax=6G
 # When stopped, the server completes its answers and writes pages to disk.
 TimeoutStopSec=60s
 

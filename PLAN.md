@@ -242,6 +242,10 @@ How this was measured is in `notes/2026-12-24-one-shot-rewrite.md`.
 Nothing has to be imported and the URLs are the same, so this can go quickly, one consumer
 after the other. The original service stays up until the last one has moved.
 
+**The plan since 2026-12-28:** the Dashboard uses `wikiwho-rs.wmcloud.org`. Who Wrote That,
+XTools and others stay with the original service for now, so it is not going to be switched off.
+That also makes it easy to go back, by changing the domain in the Dashboard again.
+
 1. **Deploy** ([DEPLOY.md](DEPLOY.md)), and check that it can reach Wikipedia and hears
    about hidden revisions.
 2. **Compare** it with production for some hundred pages (`scripts/compare_servers.py`). About

@@ -21,12 +21,13 @@ by 1000, and the page id.
 
 **All of this can be computed again.** Any file may be deleted at any time, even
 while the server is running, and so may the whole directory. The next request
-fetches the page again. So there is no need for backups or migrations, and to make
-room it is enough to delete the files that were not changed for the longest time:
+fetches the page again. So there is no need for backups or migrations.
 
-```sh
-find /var/lib/wikiwho-rs/storage -name '*.wwp' -mtime +180 -delete
-```
+**Room is made automatically.** Every hour, `wikiwho-rs-prune.timer` runs
+[`deployment/prune-storage.sh`](deployment/prune-storage.sh). It deletes pages that have
+had no new revisions for 180 days, and if the others need more than 10 GB, those without
+new revisions for the longest time. This goes by when a file was last written, because
+nobody writes down when it was last read.
 
 These things are not on disk:
 

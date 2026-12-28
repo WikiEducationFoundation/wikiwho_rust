@@ -13,8 +13,8 @@
 #   5. Build the release binary
 #   6. Install it to /usr/local/bin
 #   7. Create /var/lib/wikiwho-rs/storage owned by wikiwho
-#   8. Install the systemd unit + nginx site config
-#   9. Enable + start the service
+#   8. Install the systemd units + nginx site config
+#   9. Enable + start the service, and the timer that makes room on disk
 #  10. Print a summary + the URL to add to Horizon's web proxy
 #
 # Override variables by exporting them before invoking (Horizon's
@@ -119,6 +119,11 @@ install -d -o "${WIKIWHO_USER}" -g "${WIKIWHO_USER}" -m 0750 "${STORAGE_DIR}"
 
 install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-server.service" /etc/systemd/system/wikiwho-rs-server.service
 
+# Makes room every hour.
+install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-prune.service" /etc/systemd/system/wikiwho-rs-prune.service
+install -m 0644 "${REPO_DIR}/deployment/wikiwho-rs-prune.timer" /etc/systemd/system/wikiwho-rs-prune.timer
+install -m 0755 "${REPO_DIR}/deployment/prune-storage.sh" /usr/local/bin/wikiwho-prune
+
 install -m 0644 "${REPO_DIR}/deployment/nginx-site.conf" /etc/nginx/sites-available/wikiwho-rs
 ln -sf /etc/nginx/sites-available/wikiwho-rs /etc/nginx/sites-enabled/wikiwho-rs
 # Remove Debian's default site so our default_server takes effect.
@@ -127,7 +132,7 @@ rm -f /etc/nginx/sites-enabled/default
 # --- 9. enable + start ----------------------------------------------
 
 systemctl daemon-reload
-systemctl enable --now wikiwho-rs-server.service
+systemctl enable --now wikiwho-rs-server.service wikiwho-rs-prune.timer
 
 nginx -t
 systemctl reload nginx
