@@ -317,6 +317,10 @@ correct highlighting even when the warning appears.
 > escalation is upstream contribution to
 > [wikimedia/WhoColor](https://github.com/wikimedia/WhoColor).
 
+> **Obsolete 2026-12-28:** nothing is added to the wikitext any more, see "2026-12-24 — How to color a
+> page". So no template can break because of us, and issue #1 is closed by the pull request with the new
+> implementation.
+
 ---
 
 ## 2026-05-24 — WhoColor HTML source: Parsoid vs MW Action API parse [resolved-with-followup]
