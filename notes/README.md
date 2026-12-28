@@ -5,6 +5,7 @@ Session log + decision queue for the autonomous development loop. See `../CLAUDE
 ## Files
 
 - **`YYYY-MM-DD-<topic>.md`** — one per working session. Append-only after the session ends.
+- **`parity-corpus-wishlist.md`** — real pages that are worth comparing with the reference, and how to do it.
 - **`decisions-needed.md`** — append-only queue of forks-in-the-road that need Sage's call. Each entry: brief context, candidate options, recommendation, `blocking | non-blocking` tag, and the date it was queued. Sage reads this file at the start of each interaction.
 
 ## Session note template

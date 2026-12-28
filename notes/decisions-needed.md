@@ -20,6 +20,224 @@ Format:
 
 ---
 
+## 2026-12-24 — Only the revisions since a course began [non-blocking]
+
+**Context:** Sage's idea: the Dashboard only needs the revisions since the first one of a course, so a
+request could say where to begin. Now the first request for an article reads its whole history, 50
+revisions at a time, and that takes minutes for the longest ones. Since 20 August 2026, "Climate
+change" had 41 of its 27,400 revisions, "Schizophrenia" 26 of 10,219, and "Photosynthesis" 8 of 5,520.
+
+`window=N` does the same if one knows the number, so it can be measured. With 100 ms for each request
+to Wikipedia, "Splatoon 3" takes 0.4 s instead of 1.6 s. In the 19 real histories of the reference's
+tests, I let courses begin at 266 different revisions. For 128 of them, a part of the history could be
+left out. There, 99.8 % of 1,005,024 tokens have the same author as with the whole history, or nobody
+if they are older than the course. Most of the others are old text that somebody restored during the
+course, and who did that is taken for its author. This is with whole blocks of 50 revisions, which
+also contain a few from before the course and cost nothing extra. With only one from before, there
+are 2.5 times as many old tokens with a wrong author.
+
+**Options:**
+- **A.** `since=2026-08-20`, the day when the course began. The Dashboard knows it already.
+- **B.** `since=1234567`, the first revision of the course. The Dashboard has to ask Wikipedia for it
+  first, with a request for each participant.
+- **C.** Leave it. The largest articles have to be asked for once before a course looks at them.
+
+**Recommendation:** **A**. The server lists the revisions back to that day, and reads their texts in
+whole blocks. Like other windows, the result only stays in memory, so the Dashboard would need no
+disk. What participants wrote before the course would not be highlighted any more. Other consumers
+still need the whole history.
+
+> **Resolved 2026-12-24:** chose **A** (Sage: "yes please"). See API.md §10. Instead of whole blocks, the
+> server reads exactly 20 revisions from before that time, so that the answer does not depend on how many
+> there are after it. "Cost nothing extra" was wrong for articles of more than 80 KB, because a block has
+> at most 4 MB of text. In the same 266 courses, 99.84 % of 1,379,168 tokens have the same author as with
+> the whole history, or nobody. With whole blocks it was 99.85 %. If there are more than 2000 revisions
+> since then, the whole history is read, and kept on disk, as without `since`.
+
+---
+
+## 2026-12-24 — Which version of WikiWho to match [non-blocking]
+
+**Context:** CLAUDE.md and ALGORITHM.md said "port of Python's `difflib.Differ`", because that is
+what the reference did in May. On 2026-06-28 the reference replaced it with another way to match
+words, and changed that twice more (ALGORITHM.md §1). Parity with the reference and keeping
+Differ were no longer possible together. The spike's port finds another origin than the current
+reference for 11 % of the tokens.
+
+**Options:**
+- **A.** Match the current reference (`9f640ce`, September 2026).
+- **B.** Match the version that production's code uses, which is the one of June (`38f4117`, see
+  `requirements.txt` in its [repository](https://gitlab.wikimedia.org/repos/modtools/wikiwho_api/)).
+- **C.** Keep Differ. Same results as in May, but different from everything that is developed now.
+
+**What to expect:** Production adds new revisions to what it has, so most of its pages are still
+largely the work of older versions. I compared its answers for 19 articles (98,428 tokens) with all
+three versions:
+
+| Production's answers and | Same origin | Same editor |
+|---|---:|---:|
+| the version of May | 98.7 % | 99.3 % |
+| the version of June | 89.7 % | 91.6 % |
+| the version of September, which is ours | 89.7 % | 91.7 % |
+
+So after the switch, users will see another author for about 8 % of the tokens. That is what they
+would see, too, if production analysed its pages again. June and September have the same origin for
+99 % of the tokens, so between A and B there is not much of a difference.
+
+**Recommendation:** **A**, and this is what is implemented.
+
+> **Resolved 2026-12-28:** chose **A** (Sage), knowing that about 8 % of the words get another
+> editor than production shows.
+
+---
+
+## 2026-12-24 — A new file format [non-blocking, done]
+
+**Context:** The goal was to take much less space. The spike's seven files per page were about as
+large as production's pickles (708 against 551 bytes per revision).
+
+**Options:**
+- **A.** One file per page that contains only what changed from revision to revision (81 bytes per
+  revision). Everything else is computed when the page is loaded.
+- **B.** Improve the format of STORAGE.md as it was: prepared token histories, tables, a log for new
+  revisions. Faster to read in theory, but the largest page we have loads in 54 ms with A.
+
+**Recommendation:** **A**, implemented. It also replaces "Strategy B" for `paragraphs_ht` and
+`sentences_ht`: they are complete after a restart, but made from the lists. Files of the spike are
+not read any more, so the test server's storage has to be deleted once.
+
+> **Resolved 2026-12-28:** chose **A** (Sage). The test server's old storage is wiped with the first deployment.
+
+---
+
+## 2026-12-24 — No dumps, no ingest daemon [non-blocking, done]
+
+**Context:** PLAN.md wanted to import dumps and to follow all edits. Now a page with 1,000 revisions
+is ready in about two seconds when somebody asks for it for the first time, and the new revisions of
+a known page take no noticeable time.
+
+**Options:**
+- **A.** Do everything on request. One program, storage only for pages that are used, no work for
+  edits that nobody looks at, all languages from the start. Drawback: the first request for a very
+  large page takes minutes, and we depend on Wikipedia's API at that moment.
+- **B.** Follow all edits as planned.
+- **C.** A, and follow the edits of pages that we have. Saves a part of a second for each request.
+
+**Recommendation:** **A**, implemented. Large pages can be asked for beforehand (DEPLOY.md). The
+crate `wikiwho-ingest` and its service were removed; they are in the history of this repository.
+Wikimedia now limits the number of requests, but "for now" not those from Wikimedia Cloud (DEPLOY.md).
+If that changes, this has to be thought over again.
+
+> **Resolved 2026-12-28:** chose **A** (Sage).
+
+---
+
+## 2026-12-24 — How to color a page [non-blocking]
+
+**Context:** To have MediaWiki render wikitext with spans is slow (11 to 12 seconds for
+Photosynthesis, every time) and can break templates. The alternative is to find the tokens in the
+HTML that MediaWiki has anyway. The first attempt at this, in May, marked only 16 of 587 tokens in
+Delon Hampton, but it used a very simple method.
+
+**What is implemented:** both sides are aligned as a whole, and links, footnotes, images and
+templates are treated according to what they look like. This was compared with what production sends,
+and with the original's marks, rendered by Wikimedia Commons:
+
+| | Marked in the same way | Missing | Wrong | Marked in addition |
+|---|---:|---:|---:|---:|
+| 32 real articles, by production | 398,645 (99.97 %) | 58 | 65 | 50,682 |
+| 19 real articles of the reference's tests, by Commons | 41,871 (99.98 %) | 6 | 4 | 2,592 |
+| 31 pages of Commons, many with complicated markup | 113,932 (99.45 %) | 97 | 531 | 60,690 |
+
+Of the 123 words that differ from production, 94 are in two articles where it has a problem: its spans
+break a gallery in "Impressionism", so that readers see file names instead of pictures, and the words
+of "Tajiri, Osaka" are still split by an old version. What we mark in addition is mostly in footnotes
+(34 %), in the text (31 %: formulas, foreign words and measurements that come from templates, and
+colons and semicolons, which the original leaves out) and in tables (21 %). It makes no difference
+whether MediaWiki uses its old parser or the new one (Parsoid).
+
+**Options:**
+- **A.** Accept that the marks are not exactly the same as the original's.
+- **B.** Go back to the original's way, with the same result and the same waiting time.
+
+**Recommendation:** **A**. The Dashboard only needs spans with the right classes, and it gets more of
+them. `tokens`, `present_editors` and all other fields are identical in any case.
+
+> **Resolved 2026-12-28:** chose **A** (Sage).
+
+---
+
+## 2026-12-24 — Pages that are not articles [non-blocking]
+
+API.md §9 already said how this should work. Where it left something open, I chose:
+
+- **Text from before the window has no editor.** If a page has more than 500 revisions, we do not
+  know who wrote what was there at the start. API.md suggested to give it the first revision of the
+  window as its origin. That is still so, but the editor is now empty. Otherwise the Dashboard would
+  color all of the old text as written by whoever happened to make that revision.
+- **`window_start_rev_id` is `null` if nothing is missing,** not only with `window=full`. So clients
+  can tell whether all origins are known.
+- **WhoColor has the additional fields, too.**
+- **Nothing is written to disk,** as API.md said. Would you rather keep sandboxes and drafts on disk?
+  It would save about half a second for each page that was not asked for recently. The files are small,
+  but they would contain the drafts of users until somebody deletes them. I would leave it.
+
+> **Resolved 2026-12-28:** as implemented (Sage): text from before the window has no editor, and nothing
+> is written to disk.
+
+---
+
+## 2026-12-24 — Sandboxes that were emptied [non-blocking]
+
+**Context:** WikiWho ignores a revision as vandalism if it leaves fewer than 1,000 characters of a
+page that had more, and at least 40 % are gone. In a sandbox, this is often what its owner wants: the
+draft has moved to an article, and the next one begins. Until that one has 1,000 characters, we say
+"detected as vandalism", like for articles, and the Dashboard shows the page without colors. It
+happened with the first two sandboxes that I tried, `Wikipedia:Sandbox` and `Draft:Sandbox`.
+
+**Options:**
+- **A.** Leave it. The same rules for all pages, and there is not much text to color anyway.
+- **B.** Do not look for mass deletions in pages that are not articles. Text that somebody deletes and
+  somebody else restores keeps its authors in any case. The original does not have these pages, so
+  there is nothing to agree with.
+
+**Recommendation:** **B**. It is a small change, but the rules for vandalism are your decision, so
+**A** is what is there now.
+
+> **Resolved 2026-12-24:** chose **B** ("sure change that rule"). Articles keep the rule. One thing
+> above was not exact: a sentence that is restored as it was keeps its author, but one that is changed
+> while it is restored is new. In the 19 real histories of the reference's tests, treated as if they
+> were sandboxes, that makes a difference for 25 of 98,512 tokens, and all of them keep their editor.
+
+---
+
+## 2026-12-24 — Redirects [non-blocking]
+
+**Context:** If a title is a redirect, the original answers for the redirect itself, which is a page
+with one line of text. We answer for the page that it leads to, and say so in `article_title` and
+`page_id`.
+
+**Recommendation:** keep it. It helps with drafts that were moved to become articles: the old title
+still works. If somebody needs the original's behavior, remove `redirects` in `look_up` and `render`
+(`crates/wikiwho-mwclient/src/lib.rs`).
+
+> **Resolved 2026-12-28:** keep following them (Sage).
+
+---
+
+## 2026-12-24 — Rate limit without exceptions [non-blocking]
+
+**Context:** PLAN.md wanted exceptions for XTools and WhoWroteThat. nginx now allows 100 requests per
+second for each client address, for everybody.
+
+**Recommendation:** keep it simple until somebody complains. XTools' exception never worked in the
+original. For WhoWroteThat, the requests come from its users' browsers, so each has an address of
+their own.
+
+> **Resolved 2026-12-28:** no exceptions (Sage).
+
+---
+
 ## 2026-05-24 — WhoColor wikitext-injection: Icaro `{{multiple issues}}` template bleed [non-blocking]
 
 **Context:** After landing wikitext-level span injection and the
@@ -115,6 +333,10 @@ correct highlighting even when the warning appears.
 > escalation is upstream contribution to
 > [wikimedia/WhoColor](https://github.com/wikimedia/WhoColor).
 
+> **Obsolete 2026-12-28:** nothing is added to the wikitext any more, see "2026-12-24 — How to color a
+> page". So no template can break because of us, and issue #1 is closed by the pull request with the new
+> implementation.
+
 ---
 
 ## 2026-05-24 — WhoColor HTML source: Parsoid vs MW Action API parse [resolved-with-followup]
@@ -188,6 +410,10 @@ they will).
 > table — see `notes/cutover/02-<date>-coverage.md` for the
 > next-session diagnostic.
 
+> **Superseded 2026-12-24:** the spike did B after all, and it made each answer for
+> Photosynthesis take 11 to 12 seconds. Now the tokens are found in MediaWiki's own HTML, see
+> "2026-12-24 — How to color a page".
+
 ---
 
 ## 2026-05-23 — windowed revision fetch for ingest apply loop [non-blocking]
@@ -221,6 +447,9 @@ overhead on hot articles is bounded (MW caps `rvlimit=max` at 500/page
 per request, so even Obama is ~60 batches per apply, ~1-2 minutes
 worst case). Surface when ingest latency dashboards exist.
 
+> **Obsolete 2026-12-24:** there is no ingest any more. When somebody asks for a page, only the
+> revisions that are missing are listed and fetched.
+
 ---
 
 ## 2026-05-23 — revision-visibility-change SSE listener [non-blocking]
@@ -253,6 +482,12 @@ hidden flags).
 **Recommendation:** **C** for now, **A** if/when a downstream consumer
 or compliance audit asks for tighter revdel propagation. Worth
 documenting so we don't forget it exists.
+
+> **Resolved 2026-12-24:** a simple form of **A**. The server listens to
+> `mediawiki.revision-visibility-change` and `mediawiki.page-delete`, and forgets the page. The
+> next request analyses what is left. This is what the original does as well (it deletes the
+> pickle, since May 2023), and now that an analysis takes so little time, there is no need for
+> anything more clever. See STORAGE.md §6. **Not tried with the real streams yet.**
 
 ---
 
@@ -315,6 +550,9 @@ all use endpoint 2 (title-based), which works.
 > falling back to the 408 envelope only when the rev_id is unknown.
 > End-to-end byte-identical JSON for a known rev_id is covered by a
 > new integration test.
+
+> **Superseded 2026-12-24:** no index is needed. MediaWiki tells which page a revision belongs
+> to, in the same request that we need anyway to see whether it is still public.
 
 ---
 
@@ -400,6 +638,10 @@ revisions.bin (A), or punt entirely (C).
 > 27263 (3.8k revs, high-vandalism), and en/24544 Photosynthesis
 > (5.5k revs).
 
+> **Superseded 2026-12-24:** one file per page, see STORAGE.md. It contains the lists of all
+> paragraphs and sentences, from which the tables are made in milliseconds. So the constraint
+> behind this still holds: the state survives restarts and is complete.
+
 ---
 
 ## 2026-05-23 — parity-corpus: large prod-cache divergence on en/COVID-19 and ja/日本 (python ground truth at 100 %) [non-blocking]
@@ -459,6 +701,9 @@ rewrite. Recommend codifying A by updating the wishlist playbook to
 distinguish "validated (both 100 %)" from "validated-vs-python
 (prod-cache drift)" as a valid terminal state.
 
+> **Resolved 2026-12-24:** **A**. What we compare with is the Python code, see "2026-12-24 —
+> Which version of WikiWho to match".
+
 ---
 
 ## 2026-05-23 — operational: re-compress legacy raw `.p` files in /pickles/en in place [non-blocking]
@@ -493,6 +738,8 @@ It can be done independently and in parallel.
 **Recommendation:** **A.** Five minutes of sampling tells us whether B
 is worth doing at all.
 
+> **Resolved 2026-12-28:** **C**, deferred (Sage). It only concerns the present production server.
+
 ---
 
 ## 2026-05-23 — quantify per-pickle-attribute byte breakdown [non-blocking]
@@ -525,6 +772,8 @@ framework (file headers, varint encoding, mmap reader) regardless of
 byte-distribution details; the breakdown matters when we tune compressor
 choice or decide whether to inline small `hashtables.bin` into another
 file. Surface again when we hit that fork.
+
+> **Obsolete 2026-12-24:** the format does not store the tables at all.
 
 ---
 
@@ -616,3 +865,5 @@ This will compound when we add the real algorithm: ANY article with old non-ASCI
 
 **Recommendation:** **C.** Sage doesn't need to weigh in for the next sessions — the algorithm work proceeds either way. When the algorithm is ~90%+ on single-rev parity, revisit and decide whether B is worth building.
 
+> **Resolved 2026-12-28:** closed (Sage). We compare with the Python code on whole histories, not with
+> what production accumulated, see "2026-12-24 — Which version of WikiWho to match".

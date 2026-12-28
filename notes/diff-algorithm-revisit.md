@@ -1,5 +1,8 @@
 # Diff algorithm: Differ vs Myers — revisit later?
 
+> **Obsolete since 2026-12-24.** The reference itself replaced Differ in June 2026, and we follow
+> it (ALGORITHM.md §1). Neither Differ nor Myers is in the code any more. Kept for the record.
+
 **Status:** non-blocking. The current cascade uses the Differ port
 (`differ.rs`) — Ratcliff/Obershelp pattern matching, byte-for-byte
 faithful to Python's `difflib.Differ().compare(text_prev, text_curr)`.

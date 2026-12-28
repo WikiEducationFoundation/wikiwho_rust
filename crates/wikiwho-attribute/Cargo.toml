@@ -5,11 +5,7 @@ rust-version.workspace = true
 version.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Token-level authorship attribution for Wikipedia revisions. Algorithm port of wikiwho_api/lib/WikiWho/WikiWho/wikiwho.py."
+description = "The WikiWho attribution algorithm: who wrote each token of a revisioned wiki page. No I/O, no HTTP."
 
 [dependencies]
-md-5 = { workspace = true }
-regex = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-thiserror = { workspace = true }
+xxhash-rust = { workspace = true }

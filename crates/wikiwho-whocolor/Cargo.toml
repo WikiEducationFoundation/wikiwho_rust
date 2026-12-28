@@ -1,0 +1,12 @@
+[package]
+name = "wikiwho-whocolor"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shows who wrote what in the HTML of a wiki page."
+
+[dependencies]
+wikiwho-attribute = { path = "../wikiwho-attribute" }
+xxhash-rust = { workspace = true }

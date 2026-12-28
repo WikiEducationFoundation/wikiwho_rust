@@ -4,19 +4,29 @@ members = ["crates/*"]
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 version = "0.0.0"
 license = "MIT"
 publish = false
 
+# Tests replay thousands of revisions; do not make them crawl.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
 # Shared deps so crates pin to the same versions. Add here, reference in
 # member Cargo.toml as `dep = { workspace = true }`.
 [workspace.dependencies]
+axum = "0.8"
 md-5 = "0.10"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 anyhow = "1"
 thiserror = "2"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip", "brotli", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "http2", "gzip"] }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+tracing = "0.1"
