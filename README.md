@@ -98,9 +98,10 @@ between 0.2 and 0.5 s. On 24 December 2026, Climate change had 27,400 revisions.
 that began on 20 August, the server needs the last 61.
 
 **Pages with very long histories** are still slow the first time if all of it is needed,
-because all of their texts have to be fetched from Wikipedia. In May 2026, that took about
-10 minutes for articles with 20,000 revisions, and 15 to 30 for Barack Obama. It should be
-faster now that we fetch three blocks of texts at once, but it still takes minutes. Our own
+because all of their texts have to be fetched from Wikipedia. On Wikimedia Cloud,
+Photosynthesis (5,522 revisions) took between 16 and 86 s, Jesse Owens (6,512) between 54 and
+90 s, and Schizophrenia (10,220) between 59 and 178 s. The longest times are those of the very
+first requests, three pages at once. After that, Photosynthesis takes 1 s. Our own
 part is only 4 seconds, for an artificial page with 30,000 revisions of 147 KB. So without
 the start of a course, it makes sense to ask for such pages once before anybody else does
 ([DEPLOY.md](DEPLOY.md)).
@@ -129,12 +130,10 @@ compares other pages. See [ALGORITHM.md](ALGORITHM.md) §1.
 
 Not tried yet:
 
-- **Wikimedia Cloud.** The server never ran there.
 - **Many real users.** With the imitation of Wikipedia, 200 simulated ones opened 600 pages
   at once, nearly 40 different ones that the server did not know yet. Half of the pages were
   colored within 1.1 s, all of them within 8.5 s, and the server used up to 276 MB of memory.
-- **Very long histories from the real Wikipedia.** There were only artificial ones, because
-  Wikipedia allowed no more than 10 requests per minute here.
+- **The longest histories from the real Wikipedia,** with more than 10,220 revisions.
 
 ## What is different from the original
 
