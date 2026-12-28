@@ -13,13 +13,13 @@
 #   WIKITECH_USER  — your Wikitech shell username (default: $USER)
 #   VPS_HOST       — full FQDN of the VPS
 #   BASTION        — bastion host (default: bastion.wmcloud.org)
-#   SSH_USER       — login user on the VPS (default: debian)
+#   SSH_USER       — login user on the VPS (default: ragesoss)
 
 set -euo pipefail
 
 WIKITECH_USER="${WIKITECH_USER:-${USER}}"
 BASTION="${BASTION:-bastion.wmcloud.org}"
-SSH_USER="${SSH_USER:-debian}"
+SSH_USER="${SSH_USER:-ragesoss}"
 VPS_HOST="${VPS_HOST:-wikiwho-rust.globaleducation.eqiad1.wikimedia.cloud}"
 
 # Forward all args verbatim to wikiwho-redeploy on the remote side.
